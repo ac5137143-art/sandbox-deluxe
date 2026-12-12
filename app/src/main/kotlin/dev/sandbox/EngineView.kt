@@ -1,19 +1,19 @@
 package dev.sandbox
 
 import android.content.Context
-import android.graphics.Canvas
 import android.util.AttributeSet
+import android.util.Log
 import android.view.Choreographer
+import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 
 /**
  * EngineView: SurfaceView с vsync-циклом через Choreographer.
  *
- * Нет sleep(16.67ms) — используем vsync колбэк Android.
- * Симуляция и рендер вызываются из JNI (nativeStep/nativeRender).
- *
- * Горячий путь: Kotlin только вызывает JNI, вся логика в Rust (engine-core).
+ * Нет sleep(16.67ms) — используем vsync-колбэк. Симуляция и рендер — в Rust.
+ * Kotlin только вызывает JNI, вся логיקה в engine-core.
  */
 class EngineView @JvmOverloads constructor(
     context: Context,
@@ -23,11 +23,7 @@ class EngineView @JvmOverloads constructor(
 
     private var engineHandle: Long = 0L
     private var isRunning: Boolean = false
-    private var lastFrameTimeNanos: Long = 0L
-
-    // Статистика для лога (раз в 60 кадров)
     private var frameCount: Int = 0
-    private val statsLogInterval: Int = 60
 
     init {
         holder.addCallback(this)
@@ -35,15 +31,15 @@ class EngineView @JvmOverloads constructor(
         isFocusableInTouchMode = true
     }
 
-    // SurfaceHolder.Callback
     override fun surfaceCreated(holder: SurfaceHolder) {
         engineHandle = nativeCreate(holder.surface, width, height)
+        Log.i(TAG, "engine-core ${nativeVersion()} created: ${width}x${height}")
         isRunning = true
         Choreographer.getInstance().postFrameCallback(this)
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        // Resize handled in Rust via data-texture
+        // Ресайз обрабатывается в Rust (пересчёт data-texture и вьюпорта)
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -53,59 +49,56 @@ class EngineView @JvmOverloads constructor(
         engineHandle = 0L
     }
 
-    // Choreographer.FrameCallback — vsync-цикл
     override fun doFrame(frameTimeNanos: Long) {
         if (!isRunning) return
 
-        // Фикс-тик симуляции
         nativeStep()
-
-        // Рендер
         nativeRender()
 
-        // Статистика
         frameCount++
-        if (frameCount % statsLogInterval == 0) {
-            val stats = nativeStats()
-            android.util.Log.d("EngineView", "sim=${stats[0]}ms render=${stats[1]}ms frame=${stats[2]}ms tier=${stats[3].toInt()}")
+        if (frameCount % STATS_INTERVAL == 0) {
+            val s = nativeStats()
+            Log.d(TAG, "sim=${s[0]}ms render=${s[1]}ms frame=${s[2]}ms tier=${s[3].toInt()}")
         }
 
-        // Следующий кадр
         Choreographer.getInstance().postFrameCallback(this)
     }
 
-    // Touch input → JNI
-    override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+    override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
-            android.view.MotionEvent.ACTION_DOWN,
-            android.view.MotionEvent.ACTION_POINTER_DOWN -> {
-                nativeInput(event.x, event.y, currentMaterial, 0) // down
-            }
-            android.view.MotionEvent.ACTION_MOVE -> {
-                nativeInput(event.x, event.y, currentMaterial, 1) // move
-            }
-            android.view.MotionEvent.ACTION_UP,
-            android.view.MotionEvent.ACTION_POINTER_UP -> {
-                nativeInput(event.x, event.y, currentMaterial, 2) // up
-            }
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
+                nativeInput(event.x, event.y, currentMaterial, ACTION_DOWN)
+            MotionEvent.ACTION_MOVE ->
+                nativeInput(event.x, event.y, currentMaterial, ACTION_MOVE)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
+                nativeInput(event.x, event.y, currentMaterial, ACTION_UP)
         }
         return true
     }
 
-    // Текущий материал (устанавливается из UI)
-    var currentMaterial: Byte = 1 // Sand по умолчанию
+    /** Текущий материал (устанавливается из UI). */
+    var currentMaterial: Byte = 1 // Sand
 
-    // JNI методы (реализация в EngineBridge.cpp)
-    private external fun nativeCreate(surface: android.view.Surface, width: Int, height: Int): Long
+    private external fun nativeCreate(surface: Surface, width: Int, height: Int): Long
     private external fun nativeStep()
     private external fun nativeRender()
     private external fun nativeInput(x: Float, y: Float, mat: Byte, action: Byte)
     private external fun nativeStats(): FloatArray
+    private external fun nativeVersion(): String
     private external fun nativeDestroy()
 
     companion object {
+        private const val TAG = "EngineView"
+        private const val STATS_INTERVAL = 60
+        private const val ACTION_DOWN: Byte = 0
+        private const val ACTION_MOVE: Byte = 1
+        private const val ACTION_UP: Byte = 2
+
         init {
+            // Порядок важен: сначала Rust-библиотека (её символы использует мост),
+            // затем C++ JNI-мост.
             System.loadLibrary("engine-core")
+            System.loadLibrary("native-lib")
         }
     }
 }
