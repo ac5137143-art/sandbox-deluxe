@@ -20,6 +20,7 @@ strip = true
 [profile.dev]
 opt-level = 1
 
-[dependencies]
-# Никаких зависимостей кроме libc — всё остальное вручную
+# libc нужен только на Android (sched_setaffinity / CPU_SET).
+# На host он не используется — поэтому target-specific, без warning'а.
+[target.'cfg(target_os = "android")'.dependencies]
 libc = "0.2"
