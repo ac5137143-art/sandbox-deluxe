@@ -44,14 +44,12 @@ jobs:
             exit 1
           fi
           echo "sdkmanager=$SM"
-          "$SM" --version || true
 
           yes | "$SM" --licenses > /dev/null 2>&1 || true
 
           "$SM" "platform-tools" "platforms;android-34" "build-tools;34.0.0" \
             || echo "::warning::sdkmanager вернул ошибку, проверяем каталоги ниже"
 
-          echo '--- проверка каталогов ---'
           rc=0
           for d in platform-tools platforms/android-34 build-tools/34.0.0; do
             if [ -d "$SDK/$d" ]; then
@@ -61,8 +59,6 @@ jobs:
               rc=1
             fi
           done
-          echo '--- установлено ---'
-          "$SM" --list_installed 2>/dev/null | head -40 || true
           exit "$rc"
 
       - name: NDK r26c
@@ -71,13 +67,11 @@ jobs:
         with:
           ndk-version: r26c
 
-      - name: Rust + target
+      - name: Rust + targets
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
 
-      # Ручной кэш: Swatinem/rust-cache вызывает `cargo metadata`
-      # в корне репозитория, где Cargo.toml нет.
       - name: Cache cargo
         uses: actions/cache@v4
         with:
@@ -90,7 +84,13 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      # Крейт лежит в engine-core/, поэтому все cargo-команды — оттуда.
+      # Host-тесты не компилируют код под cfg(target_arch = "aarch64") —
+      # именно поэтому ошибки в NEON-пути всплывали только на шаге NDK-сборки.
+      # Отдельный check ловит их раньше и отдельным шагом.
+      - name: Check aarch64 (NEON path compiles)
+        working-directory: engine-core
+        run: cargo check --target aarch64-linux-android --lib
+
       - name: Host tests
         working-directory: engine-core
         run: cargo test --quiet
