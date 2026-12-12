@@ -1,11 +1,11 @@
 + echo '=== toolchain ==='
 === toolchain ===
 + java -version
-openjdk version "17.0.21" 2026-10-20
-OpenJDK Runtime Environment Temurin-17.0.21+9 (build 17.0.21+9)
-OpenJDK 64-Bit Server VM Temurin-17.0.21+9 (build 17.0.21+9, mixed mode, sharing)
-+ echo JAVA_HOME=/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-9/x64
-JAVA_HOME=/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-9/x64
+openjdk version "17.0.21.1" 2026-11-17
+OpenJDK Runtime Environment Temurin-17.0.21.1+2 (build 17.0.21.1+2)
+OpenJDK 64-Bit Server VM Temurin-17.0.21.1+2 (build 17.0.21.1+2, mixed mode, sharing)
++ echo JAVA_HOME=/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+JAVA_HOME=/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
 + echo 'ANDROID_SDK_ROOT=/usr/local/lib/android/sdk ANDROID_HOME=/usr/local/lib/android/sdk'
 ANDROID_SDK_ROOT=/usr/local/lib/android/sdk ANDROID_HOME=/usr/local/lib/android/sdk
 + SDK=/usr/local/lib/android/sdk
@@ -17,7 +17,7 @@ ANDROID_SDK_ROOT=/usr/local/lib/android/sdk ANDROID_HOME=/usr/local/lib/android/
 yes: standard output: Broken pipe
 + true
 + /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0' platform-tools
-Loading package information...                                                  Loading local repository...                                                     [                                       ] 3% Loading local repository...        [                                       ] 3% Fetch remote repository...         [=                                      ] 3% Fetch remote repository...         [=                                      ] 4% Fetch remote repository...         [=                                      ] 5% Fetch remote repository...         [==                                     ] 5% Fetch remote repository...         [==                                     ] 6% Fetch remote repository...         [==                                     ] 7% Fetch remote repository...         [==                                     ] 7% Computing updates...               [===                                    ] 8% Computing updates...               [===                                    ] 10% Computing updates...              [===                                    ] 10% Installing Android SDK Platform-To[===                                    ] 10% Downloading platform-tools_r37.0.3[====                                   ] 10% Downloading platform-tools_r37.0.3[====                                   ] 11% Downloading platform-tools_r37.0.3[====                                   ] 12% Downloading platform-tools_r37.0.3[=====                                  ] 13% Downloading platform-tools_r37.0.3[=====                                  ] 14% Downloading platform-tools_r37.0.3[=====                                  ] 15% Downloading platform-tools_r37.0.3[======                                 ] 15% Downloading platform-tools_r37.0.3[======                                 ] 16% Downloading platform-tools_r37.0.3[======                                 ] 17% Downloading platform-tools_r37.0.3[=======                                ] 18% Downloading platform-tools_r37.0.3[=======                                ] 19% Downloading platform-tools_r37.0.3[=======                                ] 20% Downloading platform-tools_r37.0.3[========                               ] 20% Downloading platform-tools_r37.0.3[========                               ] 21% Downloading platform-tools_r37.0.3[========                               ] 22% Downloading platform-tools_r37.0.3[=========                              ] 23% Downloading platform-tools_r37.0.3[=========                              ] 24% Downloading platform-tools_r37.0.3[=========                              ] 25% Downloading platform-tools_r37.0.3[==========                             ] 25% Downloading platform-tools_r37.0.3[==========                             ] 26% Downloading platform-tools_r37.0.3[==========                             ] 27% Downloading platform-tools_r37.0.3[===========                            ] 28% Downloading platform-tools_r37.0.3[===========                            ] 29% Downloading platform-tools_r37.0.3[===========                            ] 30% Downloading platform-tools_r37.0.3[============                           ] 30% Downloading platform-tools_r37.0.3[============                           ] 31% Downloading platform-tools_r37.0.3[============                           ] 32% Downloading platform-tools_r37.0.3[============                           ] 33% Downloading platform-tools_r37.0.3[============                           ] 33% Unzipping...                      [============                           ] 33% Unzipping... platform-tools/NOTICE[=============                          ] 33% Unzipping... platform-tools/NOTICE[=============                          ] 33% Unzipping... platform-tools/adb   [=============                          ] 34% Unzipping... platform-tools/adb   [=============                          ] 35% Unzipping... platform-tools/adb   [==============                         ] 35% Unzipping... platform-tools/adb   [==============                         ] 36% Unzipping... platform-tools/adb   [==============                         ] 37% Unzipping... platform-tools/adb   [===============                        ] 38% Unzipping... platform-tools/adb   [===============                        ] 39% Unzipping... platform-tools/adb   [===============                        ] 40% Unzipping... platform-tools/adb   [================                       ] 40% Unzipping... platform-tools/adb   [================                       ] 41% Unzipping... platform-tools/adb   [================                       ] 42% Unzipping... platform-tools/adb   [=================                      ] 43% Unzipping... platform-tools/adb   [=================                      ] 44% Unzipping... platform-tools/adb   [=================                      ] 44% Unzipping... platform-tools/etc1to[=================                      ] 45% Unzipping... platform-tools/etc1to[=================                      ] 45% Unzipping... platform-tools/fastbo[==================                     ] 45% Unzipping... platform-tools/fastbo[==================                     ] 46% Unzipping... platform-tools/fastbo[==================                     ] 47% Unzipping... platform-tools/fastbo[===================                    ] 48% Unzipping... platform-tools/fastbo[===================                    ] 48% Unzipping... platform-tools/hprof-[===================                    ] 48% Unzipping... platform-tools/lib64/[===================                    ] 49% Unzipping... platform-tools/lib64/[===================                    ] 49% Unzipping... platform-tools/make_f[===================                    ] 50% Unzipping... platform-tools/make_f[===================                    ] 50% Unzipping... platform-tools/mke2fs[====================                   ] 50% Unzipping... platform-tools/mke2fs[====================                   ] 51% Unzipping... platform-tools/mke2fs[====================                   ] 51% Unzipping... platform-tools/source[====================                   ] 51% Unzipping... platform-tools/sqlite[====================                   ] 52% Unzipping... platform-tools/sqlite[=====================                  ] 53% Unzipping... platform-tools/sqlite[=====================                  ] 54% Unzipping... platform-tools/sqlite[=====================                  ] 55% Unzipping... platform-tools/sqlite[=======================================] 100% Unzipping... platform-tools/sqlit
+Loading package information...                                                  Loading local repository...                                                     [                                       ] 3% Loading local repository...        [                                       ] 3% Fetch remote repository...         [=                                      ] 3% Fetch remote repository...         [=                                      ] 4% Fetch remote repository...         [=                                      ] 5% Fetch remote repository...         [==                                     ] 5% Fetch remote repository...         [==                                     ] 6% Fetch remote repository...         [==                                     ] 7% Fetch remote repository...         [==                                     ] 7% Computing updates...               [===                                    ] 8% Computing updates...               [===                                    ] 10% Computing updates...              [=======================================] 100% Computing updates...             
 
 + ls /usr/local/lib/android/sdk/platforms
 android-34
@@ -49,8 +49,8 @@ android-37.2-beta3
 === gradle ===
 + curl -sSL -o gradle.zip https://services.gradle.org/distributions/gradle-8.13-bin.zip
 + unzip -q -o gradle.zip
-+ export PATH=/home/runner/work/sandbox-deluxe/sandbox-deluxe/gradle-8.13/bin:/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-9/x64/bin:/snap/bin:/home/runner/.local/bin:/opt/pipx_bin:/home/runner/.cargo/bin:/home/runner/.config/composer/vendor/bin:/usr/local/.ghcup/bin:/home/runner/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin
-+ PATH=/home/runner/work/sandbox-deluxe/sandbox-deluxe/gradle-8.13/bin:/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-9/x64/bin:/snap/bin:/home/runner/.local/bin:/opt/pipx_bin:/home/runner/.cargo/bin:/home/runner/.config/composer/vendor/bin:/usr/local/.ghcup/bin:/home/runner/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin
++ export PATH=/home/runner/work/sandbox-deluxe/sandbox-deluxe/gradle-8.13/bin:/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64/bin:/snap/bin:/home/runner/.local/bin:/opt/pipx_bin:/home/runner/.cargo/bin:/home/runner/.config/composer/vendor/bin:/usr/local/.ghcup/bin:/home/runner/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin
++ PATH=/home/runner/work/sandbox-deluxe/sandbox-deluxe/gradle-8.13/bin:/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64/bin:/snap/bin:/home/runner/.local/bin:/opt/pipx_bin:/home/runner/.cargo/bin:/home/runner/.config/composer/vendor/bin:/usr/local/.ghcup/bin:/home/runner/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin
 + gradle --version
 
 Welcome to Gradle 8.13!
@@ -73,7 +73,7 @@ Revision:      073314332697ba45c16c0a0ce1891fa6794179ff
 Kotlin:        2.0.21
 Groovy:        3.0.22
 Ant:           Apache Ant(TM) version 1.10.15 compiled on August 25 2024
-Launcher JVM:  17.0.21 (Eclipse Adoptium 17.0.21+9)
+Launcher JVM:  17.0.21.1 (Eclipse Adoptium 17.0.21.1+2)
 Daemon JVM:    /usr/lib/jvm/temurin-17-jdk-amd64 (no JDK specified, using current Java home)
 OS:            Linux 7.0.0-1020-azure amd64
 
@@ -122,7 +122,7 @@ SimulationTest > virusesInfectPlants() PASSED
 SimulationTest > brushRespectsIndestructibleCells() PASSED
 
 SimulationTest > engineKeepsUpWithSixtyFramesPerSecond() STANDARD_OUT
-    PERF: 138000 cells, 42312 particles -> 3.3333333333333335 ms/step
+    PERF: 138000 cells, 42312 particles -> 3.341666666666667 ms/step
 
 SimulationTest > engineKeepsUpWithSixtyFramesPerSecond() PASSED
 
@@ -166,7 +166,7 @@ You can use '--warning-mode all' to show the individual deprecation warnings and
 
 For more on this, please refer to https://docs.gradle.org/8.13/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
 
-BUILD SUCCESSFUL in 1m 27s
+BUILD SUCCESSFUL in 1m 25s
 4 actionable tasks: 4 executed
 + echo '=== apk ==='
 === apk ===
@@ -174,15 +174,15 @@ BUILD SUCCESSFUL in 1m 27s
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.13/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 > Task :app:preBuild UP-TO-DATE
-> Task :core:checkKotlinGradlePluginConfigurationErrors SKIPPED
 > Task :app:preDebugBuild UP-TO-DATE
+> Task :core:checkKotlinGradlePluginConfigurationErrors SKIPPED
 > Task :app:mergeDebugNativeDebugMetadata NO-SOURCE
 > Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
-> Task :app:generateDebugBuildConfig
 > Task :core:compileKotlin UP-TO-DATE
 > Task :core:compileJava NO-SOURCE
 > Task :core:processResources NO-SOURCE
 > Task :core:classes UP-TO-DATE
+> Task :app:generateDebugBuildConfig
 > Task :core:jar UP-TO-DATE
 > Task :app:generateDebugResValues
 > Task :app:checkDebugAarMetadata
@@ -195,20 +195,20 @@ Daemon will be stopped at the end of the build
 > Task :app:parseDebugLocalResources
 > Task :app:processDebugMainManifest
 > Task :app:processDebugManifest
-> Task :app:processDebugManifestForPackage
 > Task :app:javaPreCompileDebug
 > Task :app:mergeDebugShaders
 > Task :app:compileDebugShaders NO-SOURCE
 > Task :app:generateDebugAssets UP-TO-DATE
 > Task :app:mergeDebugAssets
 > Task :app:compressDebugAssets
+> Task :app:processDebugManifestForPackage
 > Task :app:desugarDebugFileDependencies
 > Task :app:processDebugResources
 > Task :app:checkDebugDuplicateClasses
 > Task :app:compileDebugKotlin
 > Task :app:mergeExtDexDebug
 
-> Task :app:compileDebugKotlin FAILED
+> Task :app:compileDebugKotlin
 e: file:///home/runner/work/sandbox-deluxe/sandbox-deluxe/app/src/main/kotlin/dev/sandbox/app/SandboxViewModel.kt:34:9 Platform declaration clash: The following declarations have the same JVM signature (setBrushDp(F)V):
     fun `<set-brushDp>`(`<set-?>`: Float): Unit defined in dev.sandbox.app.SandboxViewModel
     fun setBrushDp(value: Float): Unit defined in dev.sandbox.app.SandboxViewModel
@@ -252,6 +252,8 @@ e: file:///home/runner/work/sandbox-deluxe/sandbox-deluxe/app/src/main/kotlin/de
     fun `<set-haptics>`(`<set-?>`: Boolean): Unit defined in dev.sandbox.app.SandboxViewModel
     fun setHaptics(value: Boolean): Unit defined in dev.sandbox.app.SandboxViewModel
 
+> Task :app:compileDebugKotlin FAILED
+
 [Incubating] Problems report is available at: file:///home/runner/work/sandbox-deluxe/sandbox-deluxe/build/reports/problems/problems-report.html
 
 FAILURE: Build failed with an exception.
@@ -273,5 +275,5 @@ You can use '--warning-mode all' to show the individual deprecation warnings and
 
 For more on this, please refer to https://docs.gradle.org/8.13/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
 
-BUILD FAILED in 2m 16s
+BUILD FAILED in 2m 10s
 24 actionable tasks: 22 executed, 2 up-to-date
