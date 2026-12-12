@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Sandbox Deluxe</string>
+    <string name="material_sand">Песок</string>
+    <string name="material_water">Вода</string>
+    <string name="material_lava">Лава</string>
+    <string name="material_stone">Камень</string>
+</resources>
