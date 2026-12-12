@@ -7,9 +7,11 @@
 //! Metal, Stone, Wood, Ice, Oil, Wall.
 //!
 //! Таблицы движения/плотности — из sim/motion.rs, реакции — из sim/reactions.rs.
-//! Дублирования таблиц в этом файле намеренно нет.
+//!
+//! Очередь ввода (SPSC) принадлежит миру, а не процессу: иначе команда,
+//! отправленная одному миру, могла быть съедена другим (в тестах — соседним).
 
-use crate::ring;
+use crate::ring::{InputCommand, SpscRing};
 use crate::sim::motion;
 
 /// Максимальный размер сетки (ограничение памяти, не игровое)
@@ -118,6 +120,9 @@ pub struct World {
     pub tick: u64,
     pub stats: WorldStats,
 
+    /// Очередь команд ввода (producer — UI-поток, consumer — sim-поток).
+    input: SpscRing,
+
     move_mask: [u8; 16],
     density_lut: [f32; 16],
     reaction_lut: [[u16; 16]; 16],
@@ -148,6 +153,7 @@ impl World {
             flags: vec![0u8; n],
             tick: 0,
             stats: WorldStats::default(),
+            input: SpscRing::new(),
             move_mask,
             density_lut,
             reaction_lut: crate::sim::reactions::build_reaction_lut(),
@@ -169,9 +175,20 @@ impl World {
         self.stats.active_cells = self.count_active();
     }
 
-    /// Забирает команды ввода из SPSC ring buffer (lock-free, без Mutex).
+    /// Producer: кладёт команду ввода в очередь этого мира (lock-free).
+    pub fn push_input(&self, x: f32, y: f32, mat: u8, action: u8) -> bool {
+        self.input.push(InputCommand {
+            x,
+            y,
+            mat,
+            action,
+            _padding: [0; 2],
+        })
+    }
+
+    /// Consumer: забирает команды из очереди и применяет кисть.
     pub fn apply_pending_input(&mut self) {
-        while let Some(cmd) = ring::pop_input() {
+        while let Some(cmd) = self.input.pop() {
             if cmd.action == 2 {
                 continue; // up — ничего не рисует
             }
