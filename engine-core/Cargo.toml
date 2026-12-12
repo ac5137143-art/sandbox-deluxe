@@ -7,7 +7,8 @@ license = "MIT"
 description = "High-performance 2D sandbox simulation engine for Android (Unisoc T612 / Mali-G57 MP1)"
 
 [lib]
-crate-type = ["cdylib"]
+# cdylib — для Android; rlib — чтобы работали host-тесты (cargo test)
+crate-type = ["cdylib", "rlib"]
 
 [profile.release]
 opt-level = 3
