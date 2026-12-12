@@ -25,12 +25,9 @@ jobs:
         with:
           gradle-version: '8.13'
 
-      # Ставим SDK сами: у android-actions/setup-android@v3 в дефолтных
-      # packages есть удалённый пакет 'tools', и его падение валит job.
       - name: Android SDK components
         run: |
           set -uo pipefail
-
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "SDK=$SDK"
 
@@ -43,21 +40,14 @@ jobs:
             ls -la "$SDK" || true
             exit 1
           fi
-          echo "sdkmanager=$SM"
 
           yes | "$SM" --licenses > /dev/null 2>&1 || true
-
           "$SM" "platform-tools" "platforms;android-34" "build-tools;34.0.0" \
-            || echo "::warning::sdkmanager вернул ошибку, проверяем каталоги ниже"
+            || echo "::warning::sdkmanager вернул ошибку, проверяем каталоги"
 
           rc=0
           for d in platform-tools platforms/android-34 build-tools/34.0.0; do
-            if [ -d "$SDK/$d" ]; then
-              echo "OK   $d"
-            else
-              echo "MISS $d"
-              rc=1
-            fi
+            [ -d "$SDK/$d" ] && echo "OK   $d" || { echo "MISS $d"; rc=1; }
           done
           exit "$rc"
 
@@ -84,9 +74,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      # Host-тесты не компилируют код под cfg(target_arch = "aarch64") —
-      # именно поэтому ошибки в NEON-пути всплывали только на шаге NDK-сборки.
-      # Отдельный check ловит их раньше и отдельным шагом.
+      # Host-тесты не компилируют код под cfg(target_arch = "aarch64").
       - name: Check aarch64 (NEON path compiles)
         working-directory: engine-core
         run: cargo check --target aarch64-linux-android --lib
@@ -105,13 +93,13 @@ jobs:
             cargo install cargo-ndk --locked
           fi
           cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
-          ls -lh ../app/src/main/jniLibs/arm64-v8a/
+          echo '--- jniLibs ---'
+          ls -lh ../app/src/main/jniLibs/*/ || true
 
       - name: Assemble debug APK
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
-          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Assemble release APK (unsigned)
