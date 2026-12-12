@@ -22,7 +22,7 @@ fail() { printf '\033[1;31m[build-apk] ОШИБКА:\033[0m %s\n' "$*" >&2; exit
 
 [ -f "$ROOT/engine-core/Cargo.toml" ] || fail "нет engine-core/Cargo.toml — скрипт должен лежать в scripts/ репозитория"
 
-# ---------- 1. Проверка тулчейна ----------
+# ---------- 1. Тулчейн ----------
 log "проверка тулчейна"
 command -v cargo >/dev/null || fail "нет cargo (rustup)"
 command -v java  >/dev/null || fail "нет java (JDK 17+)"
@@ -39,16 +39,17 @@ if [ "$SKIP_NATIVE" != "1" ]; then
   command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
 fi
 
-# ---------- 2. Host-тесты (без GPU) ----------
-log "cargo test (симуляция, рендер-логика, caps)"
+# ---------- 2. Host-тесты ----------
+log "cargo test"
 ( cd engine-core && cargo test --quiet )
 
-# ---------- 3. Rust .so для Android ----------
+# ---------- 3. Rust .so ----------
 if [ "$SKIP_NATIVE" != "1" ]; then
-  log "cargo ndk build (arm64-v8a) — из engine-core"
+  log "cargo ndk build (arm64-v8a)"
   ( cd engine-core && cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release )
-  ls -lh app/src/main/jniLibs/arm64-v8a/libengine-core.so \
-    || fail "libengine-core.so не появился"
+  # Cargo заменяет дефис на подчёркивание: пакет engine-core -> libengine_core.so
+  ls -lh app/src/main/jniLibs/*/libengine*.so \
+    || fail "libengine*.so не появился (см. вывод cargo ndk выше)"
 fi
 
 # ---------- 4. Gradle ----------
