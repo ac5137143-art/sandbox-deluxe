@@ -47,10 +47,8 @@ jobs:
           echo "sdkmanager=$SM"
           "$SM" --version || true
 
-          # Лицензии — неинтерактивно; ненулевой код здесь не фатален.
           yes | "$SM" --licenses > /dev/null 2>&1 || true
 
-          # Только реально существующие пакеты. 'tools' не ставим.
           "$SM" "platform-tools" "platforms;android-34" "build-tools;34.0.0" \
             || echo "::warning::sdkmanager вернул ошибку, проверяем каталоги ниже"
 
@@ -79,17 +77,29 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      - name: Cargo cache
-        uses: Swatinem/rust-cache@v2
+      # ВАЖНО: Swatinem/rust-cache запускает `cargo metadata` в корне репозитория,
+      # а корневой Cargo.toml отсутствует (Rust-проект лежит в engine-core/).
+      # Поэтому кэшируем пути вручную — без вызова cargo.
+      - name: Cache cargo
+        uses: actions/cache@v4
         with:
-          workspaces: engine-core
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine-core/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('engine-core/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
 
       - name: Host tests
         run: cd engine-core && cargo test --quiet
 
       - name: cargo-ndk
         run: |
-          cargo install cargo-ndk --locked
+          if ! command -v cargo-ndk >/dev/null; then
+            cargo install cargo-ndk --locked
+          fi
           cargo ndk -t arm64-v8a -o app/src/main/jniLibs build --release
           ls -lh app/src/main/jniLibs/arm64-v8a/
 
