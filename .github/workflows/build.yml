@@ -92,38 +92,43 @@ jobs:
           ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
-      # Проверяем, что APK — это действительно APK: есть dex и нативные .so.
-      # Такой шаг ловит и «пустышку», и случаи, когда ставится не тот файл.
+      # Строгая валидация: если APK невалидный или неподписанный — валим job,
+      # а не отдаём «дичь» в релиз.
       - name: Validate debug APK
         run: |
           set -euo pipefail
           APK="$(ls app/build/outputs/apk/debug/*.apk | head -1)"
-          echo "APK: $APK ($(du -h "$APK" | cut -f1))"
+          echo "APK: $APK ($(stat -c%s "$APK") bytes)"
           unzip -l "$APK" | grep -q 'classes.dex' || { echo "::error::в APK нет classes.dex"; exit 1; }
           unzip -l "$APK" | grep -q 'lib/arm64-v8a/' || { echo "::error::в APK нет lib/arm64-v8a"; exit 1; }
-          echo '--- нативные библиотеки ---'
           unzip -l "$APK" | grep 'lib/arm64-v8a/' || true
+
           BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | tail -1)"
           echo '--- badging ---'
           "${BT}aapt2" dump badging "$APK" | grep -E 'package: name|sdkVersion|targetSdkVersion|native-code' || true
-          echo '--- signature ---'
-          "${BT}apksigner" verify --print-certs "$APK" | head -6 || echo "::warning::подпись не подтверждена"
 
+          echo '--- signature ---'
+          "${BT}apksigner" verify --verbose "$APK" | head -10 \
+            || { echo "::error::APK не подписан"; exit 1; }
+
+          echo '--- sha256 ---'
+          sha256sum "$APK"
+
+      # Имя ровно SandboxDeluxe.apk — чтобы затёрло старый v1-ассет,
+      # который до сих пор лежал в релизе и путал.
       - name: Stage debug APK
         run: |
           mkdir -p dist
-          cp "$(ls app/build/outputs/apk/debug/*.apk | head -1)" dist/SandboxDeluxe-debug.apk
+          cp "$(ls app/build/outputs/apk/debug/*.apk | head -1)" dist/SandboxDeluxe.apk
           ls -lh dist/
 
       - name: Upload debug APK (artifact)
         uses: actions/upload-artifact@v4
         with:
           name: SandboxDeluxe-debug
-          path: dist/SandboxDeluxe-debug.apk
+          path: dist/SandboxDeluxe.apk
           if-no-files-found: error
 
-      # Release может упасть (minify/shrink) — не валим из-за него весь job,
-      # но и мусор в артефакты/релиз не пускаем (проверка ниже).
       - name: Assemble release APK (unsigned)
         id: release
         continue-on-error: true
@@ -139,7 +144,7 @@ jobs:
           APK="$(ls app/build/outputs/apk/release/*.apk | head -1)"
           unzip -l "$APK" | grep -q 'classes.dex'
           unzip -l "$APK" | grep -q 'lib/arm64-v8a/'
-          echo "release APK OK: $APK ($(du -h "$APK" | cut -f1))"
+          echo "release APK OK: $APK ($(stat -c%s "$APK") bytes)"
           mkdir -p dist
           cp "$APK" dist/SandboxDeluxe-release-unsigned.apk
 
@@ -151,7 +156,6 @@ jobs:
           path: dist/SandboxDeluxe-release-unsigned.apk
           if-no-files-found: warn
 
-      # Публикуем в Releases: debug-APK сразу ставится на телефон.
       - name: Publish to release 'latest'
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
@@ -161,12 +165,15 @@ jobs:
           body: |
             Автосборка из `main` (коммит ${{ github.sha }}).
 
-            - `SandboxDeluxe-debug.apk` — подписан debug-ключом, ставится на устройство: `adb install -r SandboxDeluxe-debug.apk`, пакет `dev.sandbox.debug`.
-            - `SandboxDeluxe-release-unsigned.apk` — без подписи, требует своего keystore (появится, если release-сборка прошла).
+            **Ставится только один файл:** `SandboxDeluxe.apk` (debug-подпись, пакет `dev.sandbox.debug`).
+
+            `SandboxDeluxe-release-unsigned.apk` **не установится** — он без подписи, нужен свой keystore.
+
+            Установка: `adb install -r SandboxDeluxe.apk`, пакет `dev.sandbox.debug`.
 
             Важно: рендер пока заглушка (M2) — после запуска экран пустой, в logcat будет `engine-core 0.3.0 created`.
           files: |
-            dist/SandboxDeluxe-debug.apk
+            dist/SandboxDeluxe.apk
             dist/SandboxDeluxe-release-unsigned.apk
           fail_on_unmatched_files: false
 
