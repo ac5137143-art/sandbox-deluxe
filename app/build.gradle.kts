@@ -1,48 +1,42 @@
 plugins {
-    alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
-    alias(libs.plugins.kotlin.compose)
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
 }
 
-val runNumber: Int = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+// Нативный слой можно отключить для быстрой проверки самого APK-пайплайна:
+//   gradle assembleDebug -PskipNative=true
+val skipNative = (findProperty("skipNative") as String?)?.toBoolean() ?: false
 
 android {
-    namespace = "dev.sandbox.app"
-    compileSdk = 35
+    namespace = "dev.sandbox"
+    compileSdk = 34
 
     defaultConfig {
-        applicationId = "dev.sandbox.app"
+        applicationId = "dev.sandbox"
         minSdk = 26
-        targetSdk = 35
-        versionCode = runNumber
-        versionName = "1.0.$runNumber"
-        resourceConfigurations += listOf("ru", "en")
-    }
+        targetSdk = 34
+        versionCode = 3
+        versionName = "0.3.0"
 
-    signingConfigs {
-        create("release") {
-            val path = System.getenv("KEYSTORE_PATH")
-            if (!path.isNullOrEmpty()) {
-                storeFile = file(path)
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEYSTORE_ALIAS") ?: "sandboxdeluxe"
-                keyPassword = System.getenv("KEYSTORE_PASSWORD")
-            }
+        ndk {
+            // Unisoc T612 — ARMv8.2-A: только 64-бит
+            abiFilters += listOf("arm64-v8a")
         }
     }
 
     buildTypes {
+        debug {
+            isMinifyEnabled = false
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            val path = System.getenv("KEYSTORE_PATH")
-            if (!path.isNullOrEmpty()) {
-                signingConfig = signingConfigs.getByName("release")
-            }
-        }
-        debug {
-            applicationIdSuffix = ".debug"
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
 
@@ -57,33 +51,35 @@ android {
 
     buildFeatures {
         compose = true
-        buildConfig = true
+    }
+
+    composeOptions {
+        // Пара к Kotlin 1.9.24
+        kotlinCompilerExtensionVersion = "1.5.14"
     }
 
     packaging {
-        resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "DebugProbesKt.bin", "kotlin-tooling-metadata.json")
+        resources.excludes += setOf(
+            "/META-INF/{AL2.0,LGPL2.1}",
+            "/META-INF/LICENSE*",
+        )
     }
 
-    lint {
-        abortOnError = false
-        checkReleaseBuilds = false
+    if (!skipNative) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
+        }
     }
 }
 
 dependencies {
-    implementation(project(":core"))
-
-    implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation(libs.androidx.lifecycle.viewmodel.compose)
-    implementation(libs.androidx.activity.compose)
-
-    implementation(platform(libs.compose.bom))
-    implementation(libs.compose.ui)
-    implementation(libs.compose.ui.graphics)
-    implementation(libs.compose.ui.tooling.preview)
-    implementation(libs.compose.material3)
-    implementation(libs.compose.material.icons.extended)
-
-    debugImplementation(libs.compose.ui.tooling)
+    implementation(platform("androidx.compose:compose-bom:2024.02.00"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.activity:activity-compose:1.8.2")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 }
