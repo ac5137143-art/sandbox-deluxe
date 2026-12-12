@@ -1,7 +1,11 @@
 plugins {
     id("com.android.application")
-    kotlin("android")
+    id("org.jetbrains.kotlin.android")
 }
+
+// Нативный слой можно отключить для быстрой проверки самого APK-пайплайна:
+//   gradle assembleDebug -PskipNative=true
+val skipNative = (findProperty("skipNative") as String?)?.toBoolean() ?: false
 
 android {
     namespace = "dev.sandbox"
@@ -11,15 +15,21 @@ android {
         applicationId = "dev.sandbox"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
 
         ndk {
-            abiFilters += listOf("arm64-v8a") // T612 = aarch64 only
+            // Unisoc T612 — ARMv8.2-A: только 64-бит
+            abiFilters += listOf("arm64-v8a")
         }
     }
 
     buildTypes {
+        debug {
+            isMinifyEnabled = false
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -44,25 +54,32 @@ android {
     }
 
     composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.1"
+        // Пара к Kotlin 1.9.24
+        kotlinCompilerExtensionVersion = "1.5.14"
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+    packaging {
+        resources.excludes += setOf(
+            "/META-INF/{AL2.0,LGPL2.1}",
+            "/META-INF/LICENSE*",
+        )
+    }
+
+    if (!skipNative) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
         }
     }
 }
 
 dependencies {
-    // Compose
     implementation(platform("androidx.compose:compose-bom:2024.02.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.8.2")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
-
-    // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 }
