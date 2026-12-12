@@ -4,7 +4,7 @@
 //! - engine_create/destroy: управление миром
 //! - engine_step: фикс-тик симуляции
 //! - engine_render: запуск рендера (вызывается из render-thread)
-//! - engine_input: push команды в SPSC ring buffer
+//! - engine_input: push команды в очередь ввода конкретного мира
 //! - engine_stats: получение статистики кадров
 //! - engine_version: версия движка (для лога и проверки сборки)
 //!
@@ -75,7 +75,7 @@ pub extern "C" fn engine_render(handle: *mut EngineHandle, surface: *mut c_void)
     }
 }
 
-/// Push команды ввода в SPSC ring buffer.
+/// Push команды ввода в очередь конкретного мира.
 /// action: 0=down, 1=move, 2=up
 #[no_mangle]
 pub extern "C" fn engine_input(
@@ -86,7 +86,12 @@ pub extern "C" fn engine_input(
     action: u8,
 ) {
     if !handle.is_null() {
-        crate::ring::push_input(x, y, mat, action);
+        unsafe {
+            let h = &*handle;
+            if !h.world.is_null() {
+                (*h.world).push_input(x, y, mat, action);
+            }
+        }
     }
 }
 
