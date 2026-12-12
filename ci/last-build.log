@@ -12,8 +12,8 @@ ANDROID_SDK_ROOT=/usr/local/lib/android/sdk ANDROID_HOME=/usr/local/lib/android/
 + SDKMANAGER=/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager
 + '[' -n /usr/local/lib/android/sdk ']'
 + '[' -x /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager ']'
-+ /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses
 + yes
++ /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses
 yes: standard output: Broken pipe
 + true
 + /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0' platform-tools
@@ -75,17 +75,55 @@ Groovy:        3.0.22
 Ant:           Apache Ant(TM) version 1.10.15 compiled on August 25 2024
 Launcher JVM:  17.0.21.1 (Eclipse Adoptium 17.0.21.1+2)
 Daemon JVM:    /usr/lib/jvm/temurin-17-jdk-amd64 (no JDK specified, using current Java home)
-OS:            Linux 7.0.0-1018-aws amd64
+OS:            Linux 7.0.0-1020-azure amd64
 
-+ echo '=== engine tests ==='
-=== engine tests ===
-+ gradle --no-daemon --console=plain :core:test
-To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.13/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
-Daemon will be stopped at the end of the build 
++ echo '=== gradle wrapper ==='
+=== gradle wrapper ===
++ '[' '!' -f ./gradlew ']'
++ echo 'Generating gradle wrapper...'
+Generating gradle wrapper...
++ gradle wrapper --gradle-version 8.13 --distribution-type bin
+Starting a Gradle Daemon (subsequent builds will be faster)
 
 > Configure project :app
 w: file:///home/runner/work/sandbox-deluxe/sandbox-deluxe/app/build.gradle.kts:19:9: 'resourceConfigurations: MutableSet<String>' is deprecated. Support for resource configurations will be removed. For language resource configurations in applications, use androidResources.localeFilters.
 
+> Task :wrapper
+
+[Incubating] Problems report is available at: file:///home/runner/work/sandbox-deluxe/sandbox-deluxe/build/reports/problems/problems-report.html
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 9.0.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/8.13/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD SUCCESSFUL in 56s
+1 actionable task: 1 executed
++ chmod +x ./gradlew
++ ./gradlew --version
+Downloading https://services.gradle.org/distributions/gradle-8.13-bin.zip
+.............10%.............20%.............30%.............40%.............50%.............60%.............70%.............80%.............90%.............100%
+
+------------------------------------------------------------
+Gradle 8.13
+------------------------------------------------------------
+
+Build time:    2025-02-25 09:22:14 UTC
+Revision:      073314332697ba45c16c0a0ce1891fa6794179ff
+
+Kotlin:        2.0.21
+Groovy:        3.0.22
+Ant:           Apache Ant(TM) version 1.10.15 compiled on August 25 2024
+Launcher JVM:  17.0.21.1 (Eclipse Adoptium 17.0.21.1+2)
+Daemon JVM:    /usr/lib/jvm/temurin-17-jdk-amd64 (no JDK specified, using current Java home)
+OS:            Linux 7.0.0-1020-azure amd64
+
++ echo '=== engine tests ==='
+=== engine tests ===
++ ./gradlew --no-daemon --console=plain :core:test
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.13/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
 > Task :core:checkKotlinGradlePluginConfigurationErrors SKIPPED
 > Task :core:processResources NO-SOURCE
 > Task :core:processTestResources NO-SOURCE
@@ -122,7 +160,7 @@ SimulationTest > virusesInfectPlants() PASSED
 SimulationTest > brushRespectsIndestructibleCells() PASSED
 
 SimulationTest > engineKeepsUpWithSixtyFramesPerSecond() STANDARD_OUT
-    PERF: 138000 cells, 42312 particles -> 2.191666666666667 ms/step
+    PERF: 138000 cells, 42312 particles -> 3.3208333333333333 ms/step
 
 SimulationTest > engineKeepsUpWithSixtyFramesPerSecond() PASSED
 
@@ -166,11 +204,11 @@ You can use '--warning-mode all' to show the individual deprecation warnings and
 
 For more on this, please refer to https://docs.gradle.org/8.13/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
 
-BUILD SUCCESSFUL in 1m 2s
+BUILD SUCCESSFUL in 39s
 4 actionable tasks: 4 executed
 + echo '=== apk ==='
 === apk ===
-+ gradle --no-daemon --console=plain :app:assembleDebug
++ ./gradlew --no-daemon --console=plain :app:assembleDebug
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.13/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 > Task :app:preBuild UP-TO-DATE
@@ -195,16 +233,18 @@ Daemon will be stopped at the end of the build
 > Task :app:parseDebugLocalResources
 > Task :app:processDebugMainManifest
 > Task :app:processDebugManifest
+> Task :app:processDebugManifestForPackage
 > Task :app:javaPreCompileDebug
 > Task :app:mergeDebugShaders
 > Task :app:compileDebugShaders NO-SOURCE
 > Task :app:generateDebugAssets UP-TO-DATE
 > Task :app:mergeDebugAssets
-> Task :app:processDebugManifestForPackage
 > Task :app:compressDebugAssets
 > Task :app:desugarDebugFileDependencies
 > Task :app:processDebugResources
 > Task :app:checkDebugDuplicateClasses
+> Task :app:compileDebugKotlin
+> Task :app:mergeExtDexDebug
 
 > Task :app:compileDebugKotlin
 e: file:///home/runner/work/sandbox-deluxe/sandbox-deluxe/app/src/main/kotlin/dev/sandbox/app/SandboxViewModel.kt:34:9 Platform declaration clash: The following declarations have the same JVM signature (setBrushDp(F)V):
@@ -251,7 +291,6 @@ e: file:///home/runner/work/sandbox-deluxe/sandbox-deluxe/app/src/main/kotlin/de
     fun setHaptics(value: Boolean): Unit defined in dev.sandbox.app.SandboxViewModel
 
 > Task :app:compileDebugKotlin FAILED
-> Task :app:mergeExtDexDebug
 
 [Incubating] Problems report is available at: file:///home/runner/work/sandbox-deluxe/sandbox-deluxe/build/reports/problems/problems-report.html
 
@@ -274,5 +313,5 @@ You can use '--warning-mode all' to show the individual deprecation warnings and
 
 For more on this, please refer to https://docs.gradle.org/8.13/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
 
-BUILD FAILED in 1m 32s
+BUILD FAILED in 2m 6s
 24 actionable tasks: 22 executed, 2 up-to-date
