@@ -1,0 +1,24 @@
+[package]
+name = "engine-core"
+version = "0.2.0"
+edition = "2021"
+authors = ["sandbox-deluxe"]
+license = "MIT"
+description = "High-performance 2D sandbox simulation engine for Android (Unisoc T612 / Mali-G57 MP1)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+opt-level = 1
+
+[dependencies]
+# Никаких зависимостей кроме libc — всё остальное вручную
+libc = "0.2"
