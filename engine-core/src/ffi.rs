@@ -1,4 +1,4 @@
-//! C-API для JNI bridge (EngineBridge.cpp)
+//! C-API для JNI bridge (EngineBridge.cpp).
 //!
 //! Минимальный набор функций для Kotlin-хоста:
 //! - engine_create/destroy: управление миром
@@ -6,16 +6,23 @@
 //! - engine_render: запуск рендера (вызывается из render-thread)
 //! - engine_input: push команды в SPSC ring buffer
 //! - engine_stats: получение статистики кадров
+//! - engine_version: версия движка (для лога и проверки сборки)
 //!
 //! Никаких аллокаций в горячем пути — всё статик/stack.
 
 use crate::world::World;
-use std::os::raw::c_void;
+use std::os::raw::{c_char, c_void};
 
 /// Opaque handle для мира (передаётся в Kotlin через jlong)
 #[repr(C)]
 pub struct EngineHandle {
     world: *mut World,
+}
+
+/// Версия движка как C-строка (статик, без аллокаций).
+#[no_mangle]
+pub extern "C" fn engine_version() -> *const c_char {
+    crate::ENGINE_VERSION_CSTR.as_ptr() as *const c_char
 }
 
 /// Создаёт новый мир с адаптивной сеткой.
@@ -56,7 +63,6 @@ pub extern "C" fn engine_step(handle: *mut EngineHandle) {
 }
 
 /// Запускает рендер кадра (вызывается из render-thread).
-/// surface: ANativeWindow* (передаётся из JNI).
 #[no_mangle]
 pub extern "C" fn engine_render(handle: *mut EngineHandle, surface: *mut c_void) {
     if !handle.is_null() && !surface.is_null() {
@@ -71,7 +77,6 @@ pub extern "C" fn engine_render(handle: *mut EngineHandle, surface: *mut c_void)
 
 /// Push команды ввода в SPSC ring buffer.
 /// action: 0=down, 1=move, 2=up
-/// mat: materialId
 #[no_mangle]
 pub extern "C" fn engine_input(
     handle: *mut EngineHandle,
@@ -81,17 +86,11 @@ pub extern "C" fn engine_input(
     action: u8,
 ) {
     if !handle.is_null() {
-        unsafe {
-            let h = &*handle;
-            if !h.world.is_null() {
-                crate::ring::push_input(x, y, mat, action);
-            }
-        }
+        crate::ring::push_input(x, y, mat, action);
     }
 }
 
-/// Получает статистику кадров.
-/// Возвращает 0 при успехе, -1 при ошибке.
+/// Получает статистику кадров (для лога раз в 60 кадров).
 #[no_mangle]
 pub extern "C" fn engine_stats(
     handle: *mut EngineHandle,
