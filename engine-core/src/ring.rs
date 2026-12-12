@@ -1,6 +1,9 @@
 //! SPSC (Single Producer, Single Consumer) lock-free ring buffer.
 //!
-//! Используется для команд ввода: sim-thread читает, render/UI поток пишет.
+//! Очередь команд ввода. Живёт **внутри `World`**, а не в глобальном статике:
+//! глобальная очередь связывает все миры процесса (и все тесты в одном
+//! бинаре) — команда, отправленная одному миру, могла быть съедена другим.
+//!
 //! 64-byte cache line aligned для минимизации false sharing.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -36,7 +39,13 @@ impl SpscRing {
             _pad1: [0; 56],
             tail: AtomicUsize::new(0),
             _pad2: [0; 56],
-            buffer: [InputCommand { x: 0.0, y: 0.0, mat: 0, action: 0, _padding: [0; 2] }; RING_SIZE],
+            buffer: [InputCommand {
+                x: 0.0,
+                y: 0.0,
+                mat: 0,
+                action: 0,
+                _padding: [0; 2],
+            }; RING_SIZE],
         }
     }
 
@@ -79,21 +88,8 @@ impl SpscRing {
     }
 }
 
-/// Глодальный ring buffer для команд ввода.
-static INPUT_RING: SpscRing = SpscRing::new();
-
-/// Push команды ввода (вызывается из JNI/UI потока).
-pub fn push_input(x: f32, y: f32, mat: u8, action: u8) -> bool {
-    INPUT_RING.push(InputCommand {
-        x,
-        y,
-        mat,
-        action,
-        _padding: [0; 2],
-    })
-}
-
-/// Pop команды ввода (вызывается из sim-thread).
-pub fn pop_input() -> Option<InputCommand> {
-    INPUT_RING.pop()
+impl Default for SpscRing {
+    fn default() -> Self {
+        Self::new()
+    }
 }
