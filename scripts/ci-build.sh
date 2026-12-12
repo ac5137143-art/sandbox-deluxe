@@ -17,8 +17,15 @@ fi
 ls "$SDK/platforms" || true
 ls "$SDK/build-tools" || true
 
+echo "=== gradle ==="
+# Download gradle 8.13 to generate wrapper
+curl -sSL -o gradle.zip https://services.gradle.org/distributions/gradle-8.13-bin.zip
+unzip -q -o gradle.zip
+export PATH="$PWD/gradle-8.13/bin:$PATH"
+gradle --version
+
 echo "=== gradle wrapper ==="
-# Generate gradle wrapper if not present
+# Generate gradle wrapper
 if [ ! -f ./gradlew ]; then
   echo "Generating gradle wrapper..."
   gradle wrapper --gradle-version 8.13 --distribution-type bin
