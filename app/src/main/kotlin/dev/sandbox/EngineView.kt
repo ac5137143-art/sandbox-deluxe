@@ -13,7 +13,7 @@ import android.view.SurfaceView
  * EngineView: SurfaceView с vsync-циклом через Choreographer.
  *
  * Нет sleep(16.67ms) — используем vsync-колбэк. Симуляция и рендер — в Rust.
- * Kotlin только вызывает JNI, вся логיקה в engine-core.
+ * Kotlin только вызывает JNI, вся логика игры живёт в engine-core.
  */
 class EngineView @JvmOverloads constructor(
     context: Context,
