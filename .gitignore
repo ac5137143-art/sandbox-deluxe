@@ -1,12 +1,47 @@
-.gradle/
-build/
-*.iml
-.idea/
-local.properties
-captures/
-.externalNativeBuild/
-.cxx/
-demo-out/
+# Rust
+engine-core/target/
+
+# Android
 *.apk
 *.aab
+*.ap_
+*.dex
+*.class
+bin/
+gen/
+out/
+app/build/
+app/release/
+
+# Gradle
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Логи
+*.log
+ci/
+
+# NDK
+*.o
+*.d
+*.a
+.externalNativeBuild/
+.cxx/
+
+# Cargo
+engine-core/Cargo.lock
+
+# Ключи
 *.keystore
+local.properties
+captures/
