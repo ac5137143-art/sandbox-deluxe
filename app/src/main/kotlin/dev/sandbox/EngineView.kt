@@ -12,8 +12,9 @@ import android.view.SurfaceView
 /**
  * EngineView: SurfaceView с vsync-циклом через Choreographer.
  *
- * Нет sleep(16.67ms) — используем vsync-колбэк. Симуляция и рендер — в Rust.
- * Kotlin только вызывает JNI, вся логика игры живёт в engine-core.
+ * ВАЖНО: в движок передаётся размер СЕТКИ СИМУЛЯЦИИ (tier), а не размер
+ * экрана в пикселях. 720×1600 = 1.15M клеток — это выше MAX_CELLS и
+ * бессмысленно для симуляции.
  */
 class EngineView @JvmOverloads constructor(
     context: Context,
@@ -32,14 +33,28 @@ class EngineView @JvmOverloads constructor(
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        engineHandle = nativeCreate(holder.surface, width, height)
-        Log.i(TAG, "engine-core ${nativeVersion()} created: ${width}x${height}")
+        engineHandle = nativeCreate(holder.surface, GRID_W, GRID_H)
+
+        if (engineHandle == 0L) {
+            Log.e(
+                TAG,
+                "engine_create вернул null для сетки ${GRID_W}x${GRID_H} " +
+                    "(MAX_CELLS=${nativeMaxCells()})"
+            )
+            return
+        }
+
+        Log.i(
+            TAG,
+            "engine-core ${nativeVersion()} created: grid=${GRID_W}x${GRID_H} " +
+                "surface=${width}x${height}"
+        )
         isRunning = true
         Choreographer.getInstance().postFrameCallback(this)
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        // Ресайз обрабатывается в Rust (пересчёт data-texture и вьюпорта)
+        // Ресайз поверхности обрабатывается в Rust (вьюпорт и data-texture)
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -65,6 +80,8 @@ class EngineView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (engineHandle == 0L) return true
+
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
                 nativeInput(event.x, event.y, currentMaterial, ACTION_DOWN)
@@ -85,17 +102,22 @@ class EngineView @JvmOverloads constructor(
     private external fun nativeInput(x: Float, y: Float, mat: Byte, action: Byte)
     private external fun nativeStats(): FloatArray
     private external fun nativeVersion(): String
+    private external fun nativeMaxCells(): Long
     private external fun nativeDestroy()
 
     companion object {
         private const val TAG = "EngineView"
         private const val STATS_INTERVAL = 60
+
         private const val ACTION_DOWN: Byte = 0
         private const val ACTION_MOVE: Byte = 1
         private const val ACTION_UP: Byte = 2
 
+        /** Balanced tier: 480×270 = 129.6k клеток (см. World::Tier). */
+        private const val GRID_W = 480
+        private const val GRID_H = 270
+
         init {
-            // Имена — это имена файлов без префикса lib и без расширения.
             // Cargo заменяет дефис на подчёркивание: пакет engine-core ->
             // файл libengine_core.so -> loadLibrary("engine_core").
             System.loadLibrary("engine_core")
