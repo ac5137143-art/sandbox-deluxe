@@ -1,6 +1,7 @@
 //! Host-тесты симуляции: детерминированные сцены.
 //!
-//! Проверяют основную механику без GPU и без Android.
+//! Тесты не должны зависеть друг от друга и от порядка запуска:
+//! поэтому каждый использует свой `World` и его собственную очередь ввода.
 
 use engine_core::world::{Mat, World};
 
@@ -65,14 +66,18 @@ fn lava_plus_water_becomes_stone_and_steam() {
 }
 
 #[test]
-fn steam_rises_and_disappears() {
+fn steam_rises_one_cell_per_tick_and_disappears() {
     let mut w = World::new(6, 12);
     w.set_cell(3, 10, Mat::Steam);
 
     w.step();
-    assert_eq!(w.get_cell(3, 9), Mat::Steam, "пар поднимается вверх");
+    assert_eq!(
+        w.get_cell(3, 9),
+        Mat::Steam,
+        "пар за тик поднимается ровно на одну клетку"
+    );
 
-    // life=120 тиков; после 130 шагов пара быть не должно
+    // life = 120 тиков; после 130 шагов пара быть не должно
     for _ in 0..130 {
         w.step();
     }
@@ -89,7 +94,6 @@ fn steam_rises_and_disappears() {
 
 #[test]
 fn grid_size_is_not_hardcoded_to_10k() {
-    // Разные размеры сетки — без жёсткого лимита 100×100
     for (width, height) in [(320, 180), (480, 270), (640, 360)] {
         let w = World::new(width, height);
         assert_eq!(w.width, width);
@@ -99,14 +103,54 @@ fn grid_size_is_not_hardcoded_to_10k() {
 }
 
 #[test]
-fn input_can_be_pushed_and_applied() {
-    // Команда ввода через SPSC ring buffer → клетка появляется после step()
-    engine_core::ring::push_input(3.0, 4.0, Mat::Sand as u8, 0);
-
+fn input_queue_belongs_to_world() {
+    // Команда идёт в очередь конкретного мира; другие миры её не видят.
     let mut w = World::new(10, 10);
+    let other = World::new(10, 10);
+
+    assert!(w.push_input(3.0, 4.0, Mat::Sand as u8, 0));
+    assert_eq!(other.get_cell(3, 4), Mat::Empty);
+
     w.step();
 
-    // песок поставили в (3,4) и он сразу упал вниз
-    assert_eq!(w.get_cell(3, 4), Mat::Empty);
+    assert_eq!(w.get_cell(3, 4), Mat::Empty, "с клетки старта песок ушёл вниз");
     assert_eq!(w.get_cell(3, 5), Mat::Sand);
+}
+
+#[test]
+fn temperature_diffuses_to_neighbour() {
+    // Проверяет теплопроводность (host использует скалярный путь,
+    // устройство — NEON; коэффициенты совпадают).
+    let mut w = World::new(8, 8);
+    let hot = 4 * 8 + 4;
+    w.temp[hot] = 200.0;
+
+    w.step();
+
+    let left = 4 * 8 + 3;
+    assert!(
+        w.temp[left] > 20.0,
+        "температура должна перетечь к соседу, получено {}",
+        w.temp[left]
+    );
+    assert!(
+        w.temp[hot] < 200.0,
+        "горячая клетка должна остыть, получено {}",
+        w.temp[hot]
+    );
+}
+
+#[test]
+fn many_steps_do_not_panic() {
+    // Длительный прогон: ловит паники/переполнения/зацикливания.
+    let mut w = World::new(64, 64);
+    for i in 0..32 {
+        w.set_cell(i, 0, Mat::Sand);
+        w.set_cell(i + 16, 4, Mat::Water);
+        w.set_cell(i, 8, Mat::Lava);
+    }
+    for _ in 0..200 {
+        w.step();
+    }
+    assert!(w.tick == 200);
 }
