@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Сборка APK Sandbox Deluxe v2 (arm64-v8a) с нуля.
+# Сборка APK Sandbox Deluxe v2 (arm64-v8a).
 #
 # Требования: rustup + target aarch64-linux-android, cargo-ndk,
 #             Android SDK + NDK (ANDROID_NDK_HOME), JDK 17, gradle 8.13+.
@@ -20,11 +20,12 @@ SKIP_NATIVE="${SKIP_NATIVE:-0}"
 log() { printf '\033[1;36m[build-apk]\033[0m %s\n' "$*"; }
 fail() { printf '\033[1;31m[build-apk] ОШИБКА:\033[0m %s\n' "$*" >&2; exit 1; }
 
+[ -f "$ROOT/engine-core/Cargo.toml" ] || fail "нет engine-core/Cargo.toml — скрипт должен лежать в scripts/ репозитория"
+
 # ---------- 1. Проверка тулчейна ----------
 log "проверка тулчейна"
 command -v cargo >/dev/null || fail "нет cargo (rustup)"
-command -v rustup >/dev/null || fail "нет rustup"
-command -v java >/dev/null || fail "нет java (JDK 17+)"
+command -v java  >/dev/null || fail "нет java (JDK 17+)"
 
 JAVA_MAJOR="$(java -version 2>&1 | sed -n 's/.*version "\([0-9]*\).*/\1/p' | head -1)"
 if [ -n "$JAVA_MAJOR" ] && [ "$JAVA_MAJOR" -lt 17 ]; then
@@ -35,16 +36,17 @@ if [ "$SKIP_NATIVE" != "1" ]; then
   [ -n "${ANDROID_NDK_HOME:-}" ] || fail "не задан ANDROID_NDK_HOME (путь к NDK r26+)"
   rustup target list --installed | grep -q aarch64-linux-android \
     || rustup target add aarch64-linux-android
+  command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
 fi
 
 # ---------- 2. Host-тесты (без GPU) ----------
 log "cargo test (симуляция, рендер-логика, caps)"
-(cd engine-core && cargo test --quiet)
+( cd engine-core && cargo test --quiet )
 
 # ---------- 3. Rust .so для Android ----------
 if [ "$SKIP_NATIVE" != "1" ]; then
-  log "cargo ndk build (arm64-v8a)"
-  cargo ndk -t arm64-v8a -o app/src/main/jniLibs build --release
+  log "cargo ndk build (arm64-v8a) — из engine-core"
+  ( cd engine-core && cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release )
   ls -lh app/src/main/jniLibs/arm64-v8a/libengine-core.so \
     || fail "libengine-core.so не появился"
 fi
@@ -57,15 +59,13 @@ fi
 
 if [ -x ./gradlew ]; then
   GRADLE_BIN=./gradlew
-else
-  command -v gradle >/dev/null || fail "нет ни ./gradlew, ни gradle"
+elif command -v gradle >/dev/null; then
   GRADLE_BIN=gradle
-fi
-
-if [ ! -x ./gradlew ]; then
   log "генерация gradle wrapper (один раз)"
   "$GRADLE_BIN" wrapper --gradle-version 8.13 >/dev/null 2>&1 || true
   [ -x ./gradlew ] && GRADLE_BIN=./gradlew
+else
+  fail "нет ни ./gradlew, ни gradle"
 fi
 
 TASK="assembleDebug"
