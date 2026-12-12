@@ -1,16 +1,9 @@
 //! C-API для JNI bridge (EngineBridge.cpp).
 //!
-//! Минимальный набор функций для Kotlin-хоста:
-//! - engine_create/destroy: управление миром
-//! - engine_step: фикс-тик симуляции
-//! - engine_render: запуск рендера (вызывается из render-thread)
-//! - engine_input: push команды в очередь ввода конкретного мира
-//! - engine_stats: получение статистики кадров
-//! - engine_version: версия движка (для лога и проверки сборки)
-//!
-//! Никаких аллокаций в горячем пути — всё статик/stack.
+//! Граница C-API не должна убивать процесс: при некорректных аргументах
+//! возвращаем nullptr, а не срабатываем assert'ом (panic = "abort").
 
-use crate::world::World;
+use crate::world::{World, MAX_CELLS};
 use std::os::raw::{c_char, c_void};
 
 /// Opaque handle для мира (передаётся в Kotlin через jlong)
@@ -25,10 +18,24 @@ pub extern "C" fn engine_version() -> *const c_char {
     crate::ENGINE_VERSION_CSTR.as_ptr() as *const c_char
 }
 
-/// Создаёт новый мир с адаптивной сеткой.
-/// Возвращает opaque handle (nullptr при ошибке).
+/// Максимально допустимое число клеток — чтобы Kotlin мог проверить заранее.
+#[no_mangle]
+pub extern "C" fn engine_max_cells() -> usize {
+    MAX_CELLS
+}
+
+/// Создаёт мир с сеткой width×height (это сетка СИМУЛЯЦИИ, не пиксели экрана).
+/// Возвращает nullptr, если размеры некорректны или превышают MAX_CELLS.
 #[no_mangle]
 pub extern "C" fn engine_create(width: usize, height: usize) -> *mut EngineHandle {
+    if width == 0 || height == 0 {
+        return std::ptr::null_mut();
+    }
+    match width.checked_mul(height) {
+        Some(cells) if cells <= MAX_CELLS => {}
+        _ => return std::ptr::null_mut(),
+    }
+
     let world = Box::new(World::new(width, height));
     let handle = Box::new(EngineHandle {
         world: Box::into_raw(world),
