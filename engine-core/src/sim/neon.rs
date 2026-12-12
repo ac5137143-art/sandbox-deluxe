@@ -1,128 +1,114 @@
-//! NEON-оптимизированный thermal pass.
+//! NEON-оптимизированный thermal pass для aarch64.
 //!
-//! Обрабатывает 4 клетки за инструкцию (f32x4).
-//! Доступно только на aarch64 (ARMv8-A).
-//! На x86_64 host — scalar fallback в world.rs.
+//! Схема: внутренность сетки обрабатывается векторами по 4 клетки (f32x4),
+//! границы (1-я/последняя строка и столбец) — скалярно.
+//!
+//! ВАЖНО: intrinsics `vgetq_lane_f32` / `vsetq_lane_f32` в Rust требуют
+//! КОНСТАНТНЫЙ номер линии — поэтому извлечение линий здесь не используется
+//! вообще. Вместо этого соседи читаются векторными загрузками со сдвигом
+//! на ±1 элемент и ±1 строку — это и быстрее, и корректно.
+//!
+//! Коэффициенты те же, что в скалярном пути (world.rs):
+//!   t' = t * 0.7 + (sum / count) * 0.3, где count = 5 для внутренности.
 
-/// Thermal diffusion pass: 4 клетки за NEON-инструкцию.
-///
-/// mat: указатель на materialId (не используется в thermal, но нужен для контекста)
-/// temp: указатель на temperature (f32, обновляется in-place)
-/// w, h: размеры сетки
-///
-/// Алгоритм: temp[i] = temp[i] * 0.7 + avg(neighbors) * 0.3
+/// Один шаг теплопроводности: внутренность векторами, границы скалярно.
+/// `temp` обновляется на месте (как и в скалярном пути).
 #[cfg(target_arch = "aarch64")]
-#[inline(always)]
-pub unsafe fn thermal_step_neon(
-    mat: *const u8,
-    temp: *mut f32,
-    w: usize,
-    h: usize,
-) {
-    use std::arch::aarch64::*;
-
-    let n = w * h;
-    let mut idx = 0usize;
-
-    // Обрабатываем 4 клетки за раз (f32x4)
-    while idx + 4 <= n {
-        // Загружаем 4 текущие температуры
-        let t = vld1q_f32(temp.add(idx));
-
-        // Собираем среднее соседей для каждой клетки
-        let mut sum = t;
-        let mut count = vdupq_n_f32(1.0);
-
-        // Для каждой из 4 клеток проверяем 4 соседа
-        // (это упрощённо — в реальности нужно учитывать границы)
-        for k in 0..4usize {
-            let i = idx + k;
-            let x = i % w;
-            let y = i / w;
-
-            // Верхний сосед
-            if y > 0 {
-                let up = *temp.add((y - 1) * w + x);
-                // Используем vsetq_lane для установки значения
-                sum = vsetq_lane_f32(vgetq_lane_f32(sum, k as u32) + up, sum, k as u32);
-                count = vsetq_lane_f32(vgetq_lane_f32(count, k as u32) + 1.0, count, k as u32);
-            }
-
-            // Нижний сосед
-            if y + 1 < h {
-                let down = *temp.add((y + 1) * w + x);
-                sum = vsetq_lane_f32(vgetq_lane_f32(sum, k as u32) + down, sum, k as u32);
-                count = vsetq_lane_f32(vgetq_lane_f32(count, k as u32) + 1.0, count, k as u32);
-            }
-
-            // Левый сосед
-            if x > 0 {
-                let left = *temp.add(y * w + (x - 1));
-                sum = vsetq_lane_f32(vgetq_lane_f32(sum, k as u32) + left, sum, k as u32);
-                count = vsetq_lane_f32(vgetq_lane_f32(count, k as u32) + 1.0, count, k as u32);
-            }
-
-            // Правый сосед
-            if x + 1 < w {
-                let right = *temp.add(y * w + (x + 1));
-                sum = vsetq_lane_f32(vgetq_lane_f32(sum, k as u32) + right, sum, k as u32);
-                count = vsetq_lane_f32(vgetq_lane_f32(count, k as u32) + 1.0, count, k as u32);
-            }
-        }
-
-        // Среднее
-        let avg = vdivq_f32(sum, count);
-
-        // Новая температура: 0.7 * old + 0.3 * avg
-        let blend = vdupq_n_f32(0.7);
-        let new_t = vmlaq_f32(vmulq_f32(avg, vdupq_n_f32(0.3)), t, blend);
-
-        // Сохраняем
-        vst1q_f32(temp.add(idx), new_t);
-
-        idx += 4;
+#[inline]
+pub unsafe fn thermal_step_neon(_mat: *const u8, temp: *mut f32, w: usize, h: usize) {
+    if w == 0 || h == 0 {
+        return;
     }
 
-    // Остаток (scalar)
-    while idx < n {
-        let i = idx;
-        let x = i % w;
-        let y = i / w;
-        let mut sum = *temp.add(i);
-        let mut count = 1.0f32;
+    // Сетка слишком мала для внутренности — только скалярный проход.
+    if w < 3 || h < 3 {
+        for y in 0..h {
+            for x in 0..w {
+                scalar_cell(temp, w, h, x, y);
+            }
+        }
+        return;
+    }
 
-        if y > 0 {
-            sum += *temp.add((y - 1) * w + x);
-            count += 1.0;
-        }
-        if y + 1 < h {
-            sum += *temp.add((y + 1) * w + x);
-            count += 1.0;
-        }
-        if x > 0 {
-            sum += *temp.add(y * w + (x - 1));
-            count += 1.0;
-        }
-        if x + 1 < w {
-            sum += *temp.add(y * w + (x + 1));
-            count += 1.0;
+    use std::arch::aarch64::*;
+
+    let keep = vdupq_n_f32(0.7);
+    let blend = vdupq_n_f32(0.3);
+    let inv5 = vdupq_n_f32(0.2); // 1/5 для внутренних клеток
+
+    for y in 1..h - 1 {
+        let row = y * w;
+        let mut x = 1usize;
+
+        // Векторный проход по внутренности строки: 4 клетки за раз.
+        while x + 4 <= w - 1 {
+            let i = row + x;
+
+            let c = vld1q_f32(temp.add(i));
+            let l = vld1q_f32(temp.add(i - 1));
+            let r = vld1q_f32(temp.add(i + 1));
+            let u = vld1q_f32(temp.add(i - w));
+            let d = vld1q_f32(temp.add(i + w));
+
+            let sum = vaddq_f32(vaddq_f32(c, l), vaddq_f32(r, vaddq_f32(u, d)));
+            let avg = vmulq_f32(sum, inv5);
+            let out = vaddq_f32(vmulq_f32(c, keep), vmulq_f32(avg, blend));
+
+            vst1q_f32(temp.add(i), out);
+
+            x += 4;
         }
 
-        let avg = sum / count;
-        *temp.add(i) = *temp.add(i) * 0.7 + avg * 0.3;
+        // Хвост строки и края (x = 0, x = w-1) — скалярно.
+        for xx in x..w - 1 {
+            scalar_cell(temp, w, h, xx, y);
+        }
+        scalar_cell(temp, w, h, 0, y);
+        scalar_cell(temp, w, h, w - 1, y);
+    }
 
-        idx += 1;
+    // Верхняя и нижняя строки — целиком скалярно.
+    for x in 0..w {
+        scalar_cell(temp, w, h, x, 0);
+        scalar_cell(temp, w, h, x, h - 1);
     }
 }
 
-/// NEON-заглушка для не-aarch64 (не вызывается, но нужна для компиляции)
+/// Скалярная обработка одной клетки (границы, хвосты, мелкие сетки).
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn scalar_cell(temp: *mut f32, w: usize, h: usize, x: usize, y: usize) {
+    let idx = y * w + x;
+    let mut sum = *temp.add(idx);
+    let mut count = 1.0f32;
+
+    if y > 0 {
+        sum += *temp.add((y - 1) * w + x);
+        count += 1.0;
+    }
+    if y + 1 < h {
+        sum += *temp.add((y + 1) * w + x);
+        count += 1.0;
+    }
+    if x > 0 {
+        sum += *temp.add(y * w + (x - 1));
+        count += 1.0;
+    }
+    if x + 1 < w {
+        sum += *temp.add(y * w + (x + 1));
+        count += 1.0;
+    }
+
+    *temp.add(idx) = *temp.add(idx) * 0.7 + (sum / count) * 0.3;
+}
+
+/// Заглушка для не-aarch64: не вызывается, нужна для компиляции.
 #[cfg(not(target_arch = "aarch64"))]
-#[inline(always)]
+#[inline]
 pub unsafe fn thermal_step_neon(
     _mat: *const u8,
     _temp: *mut f32,
     _w: usize,
     _h: usize,
 ) {
-    // Не используется — scalar fallback в world.rs
 }
