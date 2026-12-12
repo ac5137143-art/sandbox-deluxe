@@ -1,0 +1,43 @@
+name: Build
+
+on:
+  push:
+    branches: [main, feat/*]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r26c
+
+      - name: Rust tests (host)
+        run: cd engine-core && cargo test
+
+      - name: Build engine-core for Android
+        run: |
+          cargo install cargo-ndk
+          cargo ndk -t aarch64-linux-android -o app/src/main/jniLibs build --release
+
+      - name: Build APK
+        run: cd app && gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SandboxDeluxe-debug.apk
+          path: app/build/outputs/apk/debug/*.apk
