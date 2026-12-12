@@ -7,6 +7,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -29,22 +32,11 @@ jobs:
         run: |
           set -uo pipefail
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "SDK=$SDK"
-
           SM="$(command -v sdkmanager || true)"
-          if [ -z "$SM" ]; then
-            SM="$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -1 || true)"
-          fi
-          if [ -z "$SM" ]; then
-            echo "::error::sdkmanager не найден в $SDK/cmdline-tools"
-            ls -la "$SDK" || true
-            exit 1
-          fi
-
+          [ -n "$SM" ] || SM="$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -1 || true)"
+          [ -n "$SM" ] || { echo "::error::sdkmanager не найден"; exit 1; }
           yes | "$SM" --licenses > /dev/null 2>&1 || true
-          "$SM" "platform-tools" "platforms;android-34" "build-tools;34.0.0" \
-            || echo "::warning::sdkmanager вернул ошибку, проверяем каталоги"
-
+          "$SM" "platform-tools" "platforms;android-34" "build-tools;34.0.0" || true
           rc=0
           for d in platform-tools platforms/android-34 build-tools/34.0.0; do
             [ -d "$SDK/$d" ] && echo "OK   $d" || { echo "MISS $d"; rc=1; }
@@ -74,7 +66,6 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      # Host-тесты не компилируют код под cfg(target_arch = "aarch64").
       - name: Check aarch64 (NEON path compiles)
         working-directory: engine-core
         run: cargo check --target aarch64-linux-android --lib
@@ -93,7 +84,6 @@ jobs:
             cargo install cargo-ndk --locked
           fi
           cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
-          echo '--- jniLibs ---'
           ls -lh ../app/src/main/jniLibs/*/ || true
 
       - name: Assemble debug APK
@@ -102,28 +92,83 @@ jobs:
           ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
+      # Проверяем, что APK — это действительно APK: есть dex и нативные .so.
+      # Такой шаг ловит и «пустышку», и случаи, когда ставится не тот файл.
+      - name: Validate debug APK
+        run: |
+          set -euo pipefail
+          APK="$(ls app/build/outputs/apk/debug/*.apk | head -1)"
+          echo "APK: $APK ($(du -h "$APK" | cut -f1))"
+          unzip -l "$APK" | grep -q 'classes.dex' || { echo "::error::в APK нет classes.dex"; exit 1; }
+          unzip -l "$APK" | grep -q 'lib/arm64-v8a/' || { echo "::error::в APK нет lib/arm64-v8a"; exit 1; }
+          echo '--- нативные библиотеки ---'
+          unzip -l "$APK" | grep 'lib/arm64-v8a/' || true
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | tail -1)"
+          echo '--- badging ---'
+          "${BT}aapt2" dump badging "$APK" | grep -E 'package: name|sdkVersion|targetSdkVersion|native-code' || true
+          echo '--- signature ---'
+          "${BT}apksigner" verify --print-certs "$APK" | head -6 || echo "::warning::подпись не подтверждена"
+
+      - name: Stage debug APK
+        run: |
+          mkdir -p dist
+          cp "$(ls app/build/outputs/apk/debug/*.apk | head -1)" dist/SandboxDeluxe-debug.apk
+          ls -lh dist/
+
+      - name: Upload debug APK (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SandboxDeluxe-debug
+          path: dist/SandboxDeluxe-debug.apk
+          if-no-files-found: error
+
+      # Release может упасть (minify/shrink) — не валим из-за него весь job,
+      # но и мусор в артефакты/релиз не пускаем (проверка ниже).
       - name: Assemble release APK (unsigned)
+        id: release
         continue-on-error: true
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: gradle assembleRelease --no-daemon --stacktrace
 
-      - name: Report APK size
-        run: find app/build/outputs/apk -name '*.apk' -exec ls -lh {} \; || true
+      - name: Validate release APK
+        id: release_check
+        if: steps.release.outcome == 'success'
+        run: |
+          set -euo pipefail
+          APK="$(ls app/build/outputs/apk/release/*.apk | head -1)"
+          unzip -l "$APK" | grep -q 'classes.dex'
+          unzip -l "$APK" | grep -q 'lib/arm64-v8a/'
+          echo "release APK OK: $APK ($(du -h "$APK" | cut -f1))"
+          mkdir -p dist
+          cp "$APK" dist/SandboxDeluxe-release-unsigned.apk
 
-      - name: Upload debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: SandboxDeluxe-debug
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-
-      - name: Upload release APK
+      - name: Upload release APK (artifact)
+        if: steps.release_check.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: SandboxDeluxe-release-unsigned
-          path: app/build/outputs/apk/release/*.apk
+          path: dist/SandboxDeluxe-release-unsigned.apk
           if-no-files-found: warn
+
+      # Публикуем в Releases: debug-APK сразу ставится на телефон.
+      - name: Publish to release 'latest'
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Sandbox Deluxe - latest build
+          body: |
+            Автосборка из `main` (коммит ${{ github.sha }}).
+
+            - `SandboxDeluxe-debug.apk` — подписан debug-ключом, ставится на устройство: `adb install -r SandboxDeluxe-debug.apk`, пакет `dev.sandbox.debug`.
+            - `SandboxDeluxe-release-unsigned.apk` — без подписи, требует своего keystore (появится, если release-сборка прошла).
+
+            Важно: рендер пока заглушка (M2) — после запуска экран пустой, в logcat будет `engine-core 0.3.0 created`.
+          files: |
+            dist/SandboxDeluxe-debug.apk
+            dist/SandboxDeluxe-release-unsigned.apk
+          fail_on_unmatched_files: false
 
       - name: Upload build logs on failure
         if: failure()
