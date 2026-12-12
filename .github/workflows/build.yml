@@ -25,9 +25,8 @@ jobs:
         with:
           gradle-version: '8.13'
 
-      # Ставим SDK сами, без android-actions/setup-android@v3:
-      # у экшена в дефолтных packages есть удалённый пакет 'tools',
-      # и его падение валит весь job.
+      # Ставим SDK сами: у android-actions/setup-android@v3 в дефолтных
+      # packages есть удалённый пакет 'tools', и его падение валит job.
       - name: Android SDK components
         run: |
           set -uo pipefail
@@ -77,9 +76,8 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      # ВАЖНО: Swatinem/rust-cache запускает `cargo metadata` в корне репозитория,
-      # а корневой Cargo.toml отсутствует (Rust-проект лежит в engine-core/).
-      # Поэтому кэшируем пути вручную — без вызова cargo.
+      # Ручной кэш: Swatinem/rust-cache вызывает `cargo metadata`
+      # в корне репозитория, где Cargo.toml нет.
       - name: Cache cargo
         uses: actions/cache@v4
         with:
@@ -92,27 +90,34 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
+      # Крейт лежит в engine-core/, поэтому все cargo-команды — оттуда.
       - name: Host tests
-        run: cd engine-core && cargo test --quiet
+        working-directory: engine-core
+        run: cargo test --quiet
 
-      - name: cargo-ndk
+      - name: Build Android .so
+        working-directory: engine-core
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
         run: |
           if ! command -v cargo-ndk >/dev/null; then
             cargo install cargo-ndk --locked
           fi
-          cargo ndk -t arm64-v8a -o app/src/main/jniLibs build --release
-          ls -lh app/src/main/jniLibs/arm64-v8a/
+          cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
+          ls -lh ../app/src/main/jniLibs/arm64-v8a/
 
       - name: Assemble debug APK
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
           ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Assemble release APK (unsigned)
+        continue-on-error: true
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-        continue-on-error: true
         run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Report APK size
