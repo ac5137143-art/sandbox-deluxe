@@ -1,16 +1,16 @@
 //! Caps устройства и проверка планов compute.
 //!
 //! Значения сняты с Realme Note 50 (Mali-G57, Vulkan 1.3.278):
-//!   subgroupSize             = 16
+//!   subgroupSize                   = 16
 //!   maxComputeWorkGroupInvocations = 512
-//!   maxPushConstantsSize     = 256
-//!   maxImageDimension2D      = 16384
-//!   compute                  = да
-//!   apiVersion               = 4206870 (1.3.278)
+//!   maxPushConstantsSize           = 256
+//!   maxImageDimension2D            = 16384
+//!   compute                        = да
+//!   apiVersion                     = 4206870 (1.3.278)
 //!
 //! Проверки основаны на рекомендациях Arm: размер воркгруппы должен быть
 //! кратным размеру subgroup (Valhall — 16-ширинные warp'ы), иначе часть
-//! слотов простаивает.
+//! слотов простаивает; стартовый размер — 64 нити.
 
 /// Графический API, под который собирается пайплайн.
 #[repr(u8)]
@@ -48,7 +48,7 @@ pub struct DeviceCaps {
     pub compute_supported: bool,
     pub astc_ldr: bool,
     /// На Mali VkQueue не мэпится на отдельное железо: одна queue family
-    /// на графику и compute, реального параллелизма двух шейдерных ядер нет.
+    /// на графику и compute, настоящего параллелизма двух ядер нет.
     pub single_queue_family: bool,
 }
 
@@ -69,7 +69,7 @@ impl DeviceCaps {
         }
     }
 
-    /// GLES-путь на том же железе:自己的能力 мы ограничиваем теми же числами.
+    /// GLES-путь на том же железе: лимиты те же, меняется только API.
     pub fn gles3_same_device() -> Self {
         Self {
             api: Api::Gles3,
@@ -77,9 +77,9 @@ impl DeviceCaps {
         }
     }
 
-    /// Наш рабочий план compute: выравнен по subgroup и мал по размеру —
-    /// как рекомендует Arm (начинать с 64 flow items).
+    /// Рекомендованный стартовый размер воркгруппы (Arm: начинать с 64).
     pub const RECOMMENDED_LOCAL_SIZE: [u32; 3] = [64, 1, 1];
+    /// Все параметры кадра укладываются в 128 B из 256 доступных.
     pub const RECOMMENDED_PUSH_CONSTANTS: u32 = 128;
 
     /// Проверяет план dispatch против caps устройства.
