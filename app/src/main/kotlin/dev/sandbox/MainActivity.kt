@@ -3,19 +3,30 @@ package dev.sandbox
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 
 /**
  * MainActivity: Compose UI хост.
- *
- * Горячий путь — в Rust (engine-core).
- * Kotlin только: UI панели, выбор материала, вызов JNI.
+ * Горячий путь — в Rust (engine-core). Kotlin только рисует панель.
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -33,17 +44,12 @@ fun SandboxScreen() {
     var selectedMaterial by remember { mutableStateOf(1.toByte()) } // Sand
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Игровое поле
         AndroidView(
-            factory = { context ->
-                EngineView(context).apply {
-                    currentMaterial = selectedMaterial
-                }
-            },
+            factory = { context -> EngineView(context) },
+            update = { view -> view.currentMaterial = selectedMaterial },
             modifier = Modifier.weight(1f)
         )
 
-        // Панель материалов
         MaterialPalette(
             selected = selectedMaterial,
             onSelect = { selectedMaterial = it }
@@ -51,23 +57,25 @@ fun SandboxScreen() {
     }
 }
 
+private data class MaterialEntry(val id: Byte, val name: String)
+
+private val MATERIALS = listOf(
+    MaterialEntry(1, "Песок"),
+    MaterialEntry(2, "Вода"),
+    MaterialEntry(3, "Лава"),
+    MaterialEntry(4, "Огонь"),
+    MaterialEntry(7, "Кислота"),
+    MaterialEntry(8, "Металл"),
+    MaterialEntry(9, "Камень"),
+    MaterialEntry(10, "Дерево"),
+    MaterialEntry(11, "Лёд"),
+    MaterialEntry(12, "Масло"),
+    MaterialEntry(13, "Стена"),
+    MaterialEntry(0, "Ластик"),
+)
+
 @Composable
 fun MaterialPalette(selected: Byte, onSelect: (Byte) -> Unit) {
-    val materials = listOf(
-        Triple(1.toByte(), "Песок", MaterialTheme.colorScheme.tertiary),
-        Triple(2.toByte(), "Вода", MaterialTheme.colorScheme.primary),
-        Triple(3.toByte(), "Лава", MaterialTheme.colorScheme.error),
-        Triple(4.toByte(), "Огонь", MaterialTheme.colorScheme.error),
-        Triple(7.toByte(), "Кислота", MaterialTheme.colorScheme.tertiary),
-        Triple(8.toByte(), "Металл", MaterialTheme.colorScheme.surfaceVariant),
-        Triple(9.toByte(), "Камень", MaterialTheme.colorScheme.surfaceVariant),
-        Triple(10.toByte(), "Дерево", MaterialTheme.colorScheme.tertiary),
-        Triple(11.toByte(), "Лёд", MaterialTheme.colorScheme.primary),
-        Triple(12.toByte(), "Масло", MaterialTheme.colorScheme.surfaceVariant),
-        Triple(13.toByte(), "Стена", MaterialTheme.colorScheme.surface),
-        Triple(0.toByte(), "Ластик", MaterialTheme.colorScheme.surface),
-    )
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -75,13 +83,18 @@ fun MaterialPalette(selected: Byte, onSelect: (Byte) -> Unit) {
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        materials.forEach { (mat, name, color) ->
+        MATERIALS.forEach { entry ->
             FilterChip(
-                selected = selected == mat,
-                onClick = { onSelect(mat) },
-                label = { Text(name, style = MaterialTheme.typography.labelSmall) },
+                selected = selected == entry.id,
+                onClick = { onSelect(entry.id) },
+                label = {
+                    Text(
+                        text = entry.name,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                },
                 colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = color
+                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer
                 )
             )
         }

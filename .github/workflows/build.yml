@@ -25,8 +25,25 @@ jobs:
         with:
           gradle-version: '8.13'
 
+      # ВАЖНО: пакет 'tools' удалён из SDK-репозитория, поэтому НЕ запрашиваем
+      # его (дефолт экшена 'tools platform-tools' падает с exit code 1).
       - name: Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-34
+            build-tools;34.0.0
+
+      - name: Verify SDK
+        run: |
+          set -e
+          SM="$(command -v sdkmanager || true)"
+          if [ -z "$SM" ]; then
+            SM="$(find "$ANDROID_HOME" -name sdkmanager -path '*cmdline-tools*' | head -1)"
+          fi
+          echo "sdkmanager: $SM"
+          "$SM" --list_installed | head -40
 
       - name: NDK r26c
         uses: nttld/setup-ndk@v1
@@ -65,8 +82,7 @@ jobs:
         run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Report APK size
-        run: |
-          find app/build/outputs/apk -name '*.apk' -exec ls -lh {} \;
+        run: find app/build/outputs/apk -name '*.apk' -exec ls -lh {} \;
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
@@ -81,3 +97,14 @@ jobs:
           name: SandboxDeluxe-release-unsigned
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: warn
+
+      # Если сборка упала — кладём лог рядом с артефактами, чтобы не искать в логах run.
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-failure-logs
+          path: |
+            app/build/outputs/logs/**
+            **/build/reports/**
+          if-no-files-found: ignore
