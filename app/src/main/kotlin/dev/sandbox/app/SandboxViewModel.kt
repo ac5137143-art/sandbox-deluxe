@@ -15,6 +15,7 @@ import androidx.lifecycle.viewModelScope
 import dev.sandbox.core.El
 import dev.sandbox.core.Element
 import dev.sandbox.core.Scenes
+import kotlin.jvm.JvmName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -92,13 +93,16 @@ class SandboxViewModel(app: Application) : AndroidViewModel(app) {
         El.maybeByKey(key)?.let { select(it.id) }
     }
 
+    @JvmName("setToolExplicit")
     fun setTool(value: Tool) { tool = value }
 
+    @JvmName("setBrushDpExplicit")
     fun setBrushDp(value: Float) {
         brushDp = value.coerceIn(4f, 120f)
         prefs.edit().putFloat(KEY_BRUSH, brushDp).apply()
     }
 
+    @JvmName("setCoverageExplicit")
     fun setCoverage(value: Int) {
         coverage = value.coerceIn(5, 100)
         prefs.edit().putInt(KEY_COVERAGE, coverage).apply()
@@ -115,6 +119,7 @@ class SandboxViewModel(app: Application) : AndroidViewModel(app) {
         engine.submit(SimCommand.StepOnce)
     }
 
+    @JvmName("setSpeedExplicit")
     fun setSpeed(value: Float) {
         speed = value
         engine.speed = value
@@ -125,23 +130,27 @@ class SandboxViewModel(app: Application) : AndroidViewModel(app) {
         engine.thermal = thermal
     }
 
+    @JvmName("setQualityExplicit")
     fun setQuality(value: Int) {
         quality = value.coerceIn(0, 2)
         prefs.edit().putInt(KEY_QUALITY, quality).apply()
     }
 
+    @JvmName("setInvertGravityExplicit")
     fun setInvertGravity(value: Boolean) {
         invertGravity = value
         prefs.edit().putBoolean(KEY_INVERT, value).apply()
         engine.gravityUp = value
     }
 
+    @JvmName("setGlowExplicit")
     fun setGlow(value: Boolean) {
         glowEnabled = value
         engine.glow = value
         prefs.edit().putBoolean(KEY_GLOW, value).apply()
     }
 
+    @JvmName("setHapticsExplicit")
     fun setHaptics(value: Boolean) {
         haptics = value
         prefs.edit().putBoolean(KEY_HAPTICS, value).apply()
