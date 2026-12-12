@@ -8,6 +8,18 @@
 - **Рендер** (GLES3): один fullscreen-треугольник на мир, нормали из гладкого поля плотности, текстурированная поверхность с тайлингом, вода (рефракция-искажение, каустика, френель, пена), карта света от огня/лавы в 1/4 разрешения, two-level bloom, ACES tonemap, edge-aware апскейл с шарпом.
 - **UI** (Kotlin + Compose): панель материалов и инструментов — вне горячего пути.
 
+## Устройство и API
+
+Снято с устройства (Mali-G57, Realme Note 50): **Vulkan 1.3.278** (`apiVersion 4206870`), subgroup **16**, max compute workgroup **512**, push constants **256 B**, max image 2D **16384**, compute поддерживается.
+
+Решения по этому дампу (подробно — [docs/DEVICE_CAPS.md](docs/DEVICE_CAPS.md)):
+
+- **Рабочий путь — GLES 3.0/3.1 и фрагментные проходы.** Профиль нагрузки — fill rate (1 шейдерный кластер), а не CPU-overhead от тысяч draw call'ов; драйвер GLES на Mali зрелый, и код уже есть.
+- **Vulkan 1.3 — опциональный путь**, а не основной: ручной FFI без крейтов — большой объём unsafe-кода, поэтому переход только под измеренный выигрыш.
+- **Compute — только для регулярных stencil-задач:** thermal diffusion (сравнить с NEON на A75), возможно частицы. Light bleed уже дёшев как фрагментный проход в 1/4 разрешения — переносить не нужно.
+- **Бюджеты зафиксированы в коде** ([`src/render/caps.rs`](engine-core/src/render/caps.rs)): воркгруппа кратна subgroup (старт 64 нити), push constants ≤ 256 B, изображения ≤ 16384. Валидатор не даёт выставить некорректный план.
+- Чего Vulkan 1.3 **не** даёт: тензорных блоков, optical flow, RT-блоков, mesh-шейдеров и дополнительного fill rate. DLSS-подобные технологии (MFG, transformer-SR) на этом железе принципиально недоступны.
+
 ## Архитектура
 
 ```
@@ -26,7 +38,7 @@ sandbox-deluxe/
 │   │   ├── scheduler.rs         # пиннинг на big/little кластер
 │   │   ├── ring.rs              # SPSC lock-free ring buffer
 │   │   ├── sim/                 # motion, reactions, neon
-│   │   └── render/              # gles.rs, shaders.rs, gl_loader.rs
+│   │   └── render/              # gles.rs, shaders.rs, gl_loader.rs, caps.rs
 │   ├── tests/                   # host-тесты (cargo test, без GPU)
 │   └── Cargo.toml
 ├── app/                         # Kotlin-хост
@@ -36,7 +48,8 @@ sandbox-deluxe/
 ├── assets/LICENSES.md           # CC0/CC-BY атрибуция
 └── docs/
     ├── GAME_V2_SPEC.md          # спека игры и движка
-    └── RENDER_PIPELINE.md       # проходы, бюджет пикселей, вывода Unity и DLSS 4
+    ├── RENDER_PIPELINE.md       # проходы, бюджет пикселей, вывода Unity и DLSS 4
+    └── DEVICE_CAPS.md           # caps Mali-G57, решение по GLES/Vulkan/compute
 ```
 
 ## Рендер: бюджет в цифрах
@@ -48,7 +61,7 @@ sandbox-deluxe/
 ## Сборка
 
 ```bash
-# host-тесты (симуляция + логика рендера, без GPU)
+# host-тесты (симуляция, рендер-логика, caps — без GPU)
 cd engine-core && cargo test
 
 # Android .so (только arm64-v8a — T612 это ARMv8.2-A)
