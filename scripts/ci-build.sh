@@ -17,15 +17,18 @@ fi
 ls "$SDK/platforms" || true
 ls "$SDK/build-tools" || true
 
-echo "=== gradle ==="
-curl -sSL -o gradle.zip https://services.gradle.org/distributions/gradle-8.13-bin.zip
-unzip -q -o gradle.zip
-export PATH="$PWD/gradle-8.13/bin:$PATH"
-gradle --version
+echo "=== gradle wrapper ==="
+# Generate gradle wrapper if not present
+if [ ! -f ./gradlew ]; then
+  echo "Generating gradle wrapper..."
+  gradle wrapper --gradle-version 8.13 --distribution-type bin
+fi
+chmod +x ./gradlew
+./gradlew --version
 
 echo "=== engine tests ==="
-gradle --no-daemon --console=plain :core:test
+./gradlew --no-daemon --console=plain :core:test
 
 echo "=== apk ==="
-gradle --no-daemon --console=plain :app:assembleDebug
+./gradlew --no-daemon --console=plain :app:assembleDebug
 ls -la app/build/outputs/apk/debug/
