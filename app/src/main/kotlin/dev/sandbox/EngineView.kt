@@ -95,9 +95,10 @@ class EngineView @JvmOverloads constructor(
         private const val ACTION_UP: Byte = 2
 
         init {
-            // Порядок важен: сначала Rust-библиотека (её символы использует мост),
-            // затем C++ JNI-мост.
-            System.loadLibrary("engine-core")
+            // Имена — это имена файлов без префикса lib и без расширения.
+            // Cargo заменяет дефис на подчёркивание: пакет engine-core ->
+            // файл libengine_core.so -> loadLibrary("engine_core").
+            System.loadLibrary("engine_core")
             System.loadLibrary("native-lib")
         }
     }
