@@ -15,6 +15,11 @@ use crate::sim::motion;
 /// Максимальный размер сетки (ограничение памяти, не игровое)
 pub const MAX_CELLS: usize = 1_048_576; // 1024×1024
 
+/// Бит флагов: клетка уже сдвинулась в этом тике.
+/// Без него обход снизу вверх заставляет пар/дым/огонь лететь на много клеток
+/// за один тик: клетка после хода попадает в ещё не пройденную точку цикла.
+const FLAG_MOVED: u8 = 0b0000_0100;
+
 /// Материалы
 #[repr(u8)]
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -57,6 +62,16 @@ impl Mat {
 
     pub fn is_static(self) -> bool {
         matches!(self, Mat::Wall | Mat::Metal | Mat::Stone | Mat::Wood | Mat::Ice)
+    }
+
+    /// Стартовое время жизни: 60 тиков для огня (1 с при 60 Гц),
+    /// 120 для пара/дыма (2 с). Остальные — бессмертны (0).
+    pub fn initial_life(self) -> u16 {
+        match self {
+            Mat::Fire => 60,
+            Mat::Steam | Mat::Smoke => 120,
+            _ => 0,
+        }
     }
 }
 
@@ -170,7 +185,7 @@ impl World {
         }
     }
 
-    /// Реакции между соседями: lookup в jump table 16×16, без ветвлений на вид реакции.
+    /// Реакции между соседями: lookup в jump table 16×16.
     fn apply_reactions(&mut self) {
         let w = self.width;
         let h = self.height;
@@ -203,16 +218,14 @@ impl World {
                         let new_a = (product >> 8) as u8;
                         let new_b = (product & 0xFF) as u8;
                         if new_a != 0 {
+                            let m_a = Mat::from_u8(new_a);
                             self.mat[idx] = new_a;
-                            if new_a == Mat::Fire as u8 {
-                                self.life[idx] = 60;
-                            }
+                            self.life[idx] = m_a.initial_life();
                         }
                         if new_b != 0 {
+                            let m_b = Mat::from_u8(new_b);
                             self.mat[nidx] = new_b;
-                            if new_b == Mat::Steam as u8 || new_b == Mat::Smoke as u8 {
-                                self.life[nidx] = 120;
-                            }
+                            self.life[nidx] = m_b.initial_life();
                         }
                     }
                 }
@@ -221,9 +234,16 @@ impl World {
     }
 
     /// Branchless motion: move_mask + density-таблица.
+    ///
+    /// FLAG_MOVED снимается перед проходом и ставится клетке-приёмнику:
+    /// без этого пар/дым/огонь улетают на весь экран за один тик.
     fn apply_motion(&mut self) {
         let w = self.width;
         let h = self.height;
+
+        for f in self.flags.iter_mut() {
+            *f &= !FLAG_MOVED;
+        }
 
         for y in (0..h).rev() {
             for x in 0..w {
@@ -232,10 +252,12 @@ impl World {
                 if m == 0 || self.move_mask[m as usize] == 0 {
                     continue;
                 }
+                if self.flags[idx] & FLAG_MOVED != 0 {
+                    continue; // уже сдвинулась в этом тике
+                }
 
                 let mask = self.move_mask[m as usize];
 
-                // вниз / вниз-влево / вниз-вправо / влево / вправо / вверх
                 let candidates: [(u8, isize, isize); 6] = [
                     (motion::DIR_DOWN, 0, 1),
                     (motion::DIR_DOWN_LEFT, -1, 1),
@@ -262,6 +284,7 @@ impl World {
                         self.mat[nidx] = m;
                         self.temp.swap(idx, nidx);
                         self.life.swap(idx, nidx);
+                        self.flags[nidx] |= FLAG_MOVED;
                         break;
                     }
                 }
@@ -328,8 +351,7 @@ impl World {
             self.life[i] = nl;
             if nl == 0 {
                 match Mat::from_u8(self.mat[i]) {
-                    Mat::Fire => self.mat[i] = Mat::Empty as u8,
-                    Mat::Smoke | Mat::Steam => self.mat[i] = Mat::Empty as u8,
+                    Mat::Fire | Mat::Smoke | Mat::Steam => self.mat[i] = Mat::Empty as u8,
                     _ => {}
                 }
             }
@@ -347,10 +369,8 @@ impl World {
         if x < self.width && y < self.height {
             let idx = y * self.width + x;
             self.mat[idx] = mat as u8;
+            self.life[idx] = mat.initial_life();
             self.flags[idx] |= 0b0000_0011;
-            if mat == Mat::Fire {
-                self.life[idx] = 60;
-            }
         }
     }
 
