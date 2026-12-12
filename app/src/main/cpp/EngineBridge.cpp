@@ -1,13 +1,6 @@
 // EngineBridge.cpp — JNI glue для engine-core (Rust cdylib).
 //
-//! Минимальный JNI-слой:
-//! - nativeCreate(surface) → engine_create()
-//! - nativeStep() → engine_step()
-//! - nativeRender() → engine_render()
-//! - nativeInput(x,y,mat,action) → engine_input()
-//! - nativeStats() → engine_stats()
-//!
-//! Никакой логики — только передача вызовов в Rust.
+// Только передача вызовов в Rust. Никакой логики.
 
 #include <jni.h>
 #include <android/native_window.h>
@@ -15,6 +8,7 @@
 
 // C-API из engine-core (rust)
 extern "C" {
+    const char* engine_version();
     void* engine_create(unsigned long width, unsigned long height);
     void engine_destroy(void* handle);
     void engine_step(void* handle);
@@ -28,7 +22,8 @@ static ANativeWindow* g_window = nullptr;
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_dev_sandbox_EngineView_nativeCreate(
-    JNIEnv* env,\    jobject /* this */,
+    JNIEnv* env,
+    jobject /* this */,
     jobject surface,
     jint width,
     jint height) {
@@ -37,9 +32,15 @@ Java_dev_sandbox_EngineView_nativeCreate(
         engine_destroy(g_engine_handle);
         g_engine_handle = nullptr;
     }
+    if (g_window) {
+        ANativeWindow_release(g_window);
+        g_window = nullptr;
+    }
 
     g_window = ANativeWindow_fromSurface(env, surface);
-    g_engine_handle = engine_create(width, height);
+    g_engine_handle = engine_create(
+        static_cast<unsigned long>(width),
+        static_cast<unsigned long>(height));
 
     return reinterpret_cast<jlong>(g_engine_handle);
 }
@@ -74,7 +75,9 @@ Java_dev_sandbox_EngineView_nativeInput(
     jbyte action) {
 
     if (g_engine_handle) {
-        engine_input(g_engine_handle, x, y, (unsigned char)mat, (unsigned char)action);
+        engine_input(g_engine_handle, x, y,
+                     static_cast<unsigned char>(mat),
+                     static_cast<unsigned char>(action));
     }
 }
 
@@ -93,9 +96,19 @@ Java_dev_sandbox_EngineView_nativeStats(
     }
 
     jfloatArray result = env->NewFloatArray(4);
-    float values[4] = {sim_ms, render_ms, frame_ms, (float)tier};
-    env->SetFloatArrayRegion(result, 0, 4, values);
+    if (result != nullptr) {
+        float values[4] = {sim_ms, render_ms, frame_ms, static_cast<float>(tier)};
+        env->SetFloatArrayRegion(result, 0, 4, values);
+    }
     return result;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_sandbox_EngineView_nativeVersion(
+    JNIEnv* env,
+    jobject /* this */) {
+
+    return env->NewStringUTF(engine_version());
 }
 
 extern "C" JNIEXPORT void JNICALL
