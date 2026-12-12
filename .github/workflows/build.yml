@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [main, feat/custom-engine-v2]
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -25,25 +25,48 @@ jobs:
         with:
           gradle-version: '8.13'
 
-      # ВАЖНО: пакет 'tools' удалён из SDK-репозитория, поэтому НЕ запрашиваем
-      # его (дефолт экшена 'tools platform-tools' падает с exit code 1).
-      - name: Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: |
-            platform-tools
-            platforms;android-34
-            build-tools;34.0.0
-
-      - name: Verify SDK
+      # Ставим SDK сами, без android-actions/setup-android@v3:
+      # у экшена в дефолтных packages есть удалённый пакет 'tools',
+      # и его падение валит весь job.
+      - name: Android SDK components
         run: |
-          set -e
+          set -uo pipefail
+
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "SDK=$SDK"
+
           SM="$(command -v sdkmanager || true)"
           if [ -z "$SM" ]; then
-            SM="$(find "$ANDROID_HOME" -name sdkmanager -path '*cmdline-tools*' | head -1)"
+            SM="$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -1 || true)"
           fi
-          echo "sdkmanager: $SM"
-          "$SM" --list_installed | head -40
+          if [ -z "$SM" ]; then
+            echo "::error::sdkmanager не найден в $SDK/cmdline-tools"
+            ls -la "$SDK" || true
+            exit 1
+          fi
+          echo "sdkmanager=$SM"
+          "$SM" --version || true
+
+          # Лицензии — неинтерактивно; ненулевой код здесь не фатален.
+          yes | "$SM" --licenses > /dev/null 2>&1 || true
+
+          # Только реально существующие пакеты. 'tools' не ставим.
+          "$SM" "platform-tools" "platforms;android-34" "build-tools;34.0.0" \
+            || echo "::warning::sdkmanager вернул ошибку, проверяем каталоги ниже"
+
+          echo '--- проверка каталогов ---'
+          rc=0
+          for d in platform-tools platforms/android-34 build-tools/34.0.0; do
+            if [ -d "$SDK/$d" ]; then
+              echo "OK   $d"
+            else
+              echo "MISS $d"
+              rc=1
+            fi
+          done
+          echo '--- установлено ---'
+          "$SM" --list_installed 2>/dev/null | head -40 || true
+          exit "$rc"
 
       - name: NDK r26c
         uses: nttld/setup-ndk@v1
@@ -73,6 +96,7 @@ jobs:
       - name: Assemble debug APK
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Assemble release APK (unsigned)
@@ -82,7 +106,7 @@ jobs:
         run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Report APK size
-        run: find app/build/outputs/apk -name '*.apk' -exec ls -lh {} \;
+        run: find app/build/outputs/apk -name '*.apk' -exec ls -lh {} \; || true
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
@@ -98,7 +122,6 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: warn
 
-      # Если сборка упала — кладём лог рядом с артефактами, чтобы не искать в логах run.
       - name: Upload build logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
