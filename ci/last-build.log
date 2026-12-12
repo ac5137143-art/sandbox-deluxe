@@ -122,7 +122,7 @@ SimulationTest > virusesInfectPlants() PASSED
 SimulationTest > brushRespectsIndestructibleCells() PASSED
 
 SimulationTest > engineKeepsUpWithSixtyFramesPerSecond() STANDARD_OUT
-    PERF: 138000 cells, 42312 particles -> 3.341666666666667 ms/step
+    PERF: 138000 cells, 42312 particles -> 3.35 ms/step
 
 SimulationTest > engineKeepsUpWithSixtyFramesPerSecond() PASSED
 
@@ -174,15 +174,15 @@ BUILD SUCCESSFUL in 1m 25s
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.13/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 > Task :app:preBuild UP-TO-DATE
-> Task :app:preDebugBuild UP-TO-DATE
 > Task :core:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:preDebugBuild UP-TO-DATE
 > Task :app:mergeDebugNativeDebugMetadata NO-SOURCE
 > Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:generateDebugBuildConfig
 > Task :core:compileKotlin UP-TO-DATE
 > Task :core:compileJava NO-SOURCE
 > Task :core:processResources NO-SOURCE
 > Task :core:classes UP-TO-DATE
-> Task :app:generateDebugBuildConfig
 > Task :core:jar UP-TO-DATE
 > Task :app:generateDebugResValues
 > Task :app:checkDebugAarMetadata
@@ -195,20 +195,20 @@ Daemon will be stopped at the end of the build
 > Task :app:parseDebugLocalResources
 > Task :app:processDebugMainManifest
 > Task :app:processDebugManifest
+> Task :app:processDebugManifestForPackage
 > Task :app:javaPreCompileDebug
 > Task :app:mergeDebugShaders
 > Task :app:compileDebugShaders NO-SOURCE
 > Task :app:generateDebugAssets UP-TO-DATE
 > Task :app:mergeDebugAssets
 > Task :app:compressDebugAssets
-> Task :app:processDebugManifestForPackage
 > Task :app:desugarDebugFileDependencies
 > Task :app:processDebugResources
 > Task :app:checkDebugDuplicateClasses
 > Task :app:compileDebugKotlin
 > Task :app:mergeExtDexDebug
 
-> Task :app:compileDebugKotlin
+> Task :app:compileDebugKotlin FAILED
 e: file:///home/runner/work/sandbox-deluxe/sandbox-deluxe/app/src/main/kotlin/dev/sandbox/app/SandboxViewModel.kt:34:9 Platform declaration clash: The following declarations have the same JVM signature (setBrushDp(F)V):
     fun `<set-brushDp>`(`<set-?>`: Float): Unit defined in dev.sandbox.app.SandboxViewModel
     fun setBrushDp(value: Float): Unit defined in dev.sandbox.app.SandboxViewModel
@@ -252,8 +252,6 @@ e: file:///home/runner/work/sandbox-deluxe/sandbox-deluxe/app/src/main/kotlin/de
     fun `<set-haptics>`(`<set-?>`: Boolean): Unit defined in dev.sandbox.app.SandboxViewModel
     fun setHaptics(value: Boolean): Unit defined in dev.sandbox.app.SandboxViewModel
 
-> Task :app:compileDebugKotlin FAILED
-
 [Incubating] Problems report is available at: file:///home/runner/work/sandbox-deluxe/sandbox-deluxe/build/reports/problems/problems-report.html
 
 FAILURE: Build failed with an exception.
@@ -275,5 +273,5 @@ You can use '--warning-mode all' to show the individual deprecation warnings and
 
 For more on this, please refer to https://docs.gradle.org/8.13/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
 
-BUILD FAILED in 2m 10s
+BUILD FAILED in 2m 7s
 24 actionable tasks: 22 executed, 2 up-to-date
