@@ -2,13 +2,12 @@
 //
 // Конвейер: мир -> FBO (render_scale) -> апскейл в экранный rect.
 //
-// Две важные поправки, найденные по логам и описанию экрана:
-//  1) "#version" обязан быть в первой строке (было P0005 на Mali),
-//     поэтому строки начинаются сразу с "#version", а compileShader()
-//     дополнительно срезает ведущие пробелы и BOM.
-//  2) Мир хранится сверху вниз (строка 0 — верх), а FBO в GL адресуется
-//     снизу вверх — без Y-переворота в шейдере мира и картинка, и ввод
-//     оказались зеркальными по вертикали.
+// Найденные по логам ошибки и их причины:
+//  1) "#version" должен быть в первой строке (Mali: P0005).
+//  2) Мир хранится сверху вниз, FBO в GL — снизу вверх: нужен Y-переворот,
+//     иначе зеркалятся и картинка, и ввод.
+//  3) GL_UNPACK_ALIGNMENT по умолчанию 4, а ширина сетки может быть не кратна 4
+//     (278) — драйвер читал строки с неверным шагом и падал.
 
 #include <jni.h>
 #include <android/native_window.h>
@@ -444,6 +443,11 @@ static bool initEgl(ANativeWindow* window, int gridW, int gridH) {
     g_r.uSrcTexelLoc = glGetUniformLocation(g_r.programUpscale, "uSrcTexel");
     g_r.uSharpLoc = glGetUniformLocation(g_r.programUpscale, "uSharp");
 
+    // КРИТИЧНО: строки массива материала могут быть не кратны 4
+    // (например 276 байт), а GL_UNPACK_ALIGNMENT по умолчанию = 4 —
+    // драйвер читал бы строки с неверным шагом и вышел за буфер (SIGSEGV).
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+
     glGenTextures(1, &g_r.texIds);
     glBindTexture(GL_TEXTURE_2D, g_r.texIds);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -515,6 +519,7 @@ static void drawFrame(ANativeWindow* window) {
     if (cells != nullptr
         && static_cast<int>(gw) == g_r.gridW
         && static_cast<int>(gh) == g_r.gridH) {
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glBindTexture(GL_TEXTURE_2D, g_r.texIds);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0,
                         static_cast<GLsizei>(gw), static_cast<GLsizei>(gh),
@@ -571,8 +576,8 @@ static void drawFrame(ANativeWindow* window) {
     if (!g_r.firstFrameLogged) {
         g_r.firstFrameLogged = true;
         const GLenum frameErr = glGetError();
-        LOGI("first frame presented: %.2f ms (world %dx%d, rect %dx%d, screen %dx%d), glError=0x%x",
-             renderMs, fboW, fboH, rectW, rectH, surfW, surfH, frameErr);
+        LOGI("first frame presented: %.2f ms (world %dx%d, rect %dx%d, screen %dx%d, grid %dx%d), glError=0x%x",
+             renderMs, fboW, fboH, rectW, rectH, surfW, surfH, g_r.gridW, g_r.gridH, frameErr);
     }
 
     if (g_r.debug) {
@@ -619,7 +624,6 @@ static void shutdownEgl() {
 // ---------------- JNI ----------------
 
 /// Возвращает упакованные размеры сетки: (width << 32) | height.
-/// Kotlin спрашивает их по пропорциям своей области просмотра.
 extern "C" JNIEXPORT jlong JNICALL
 Java_dev_sandbox_EngineView_nativeSuggestGrid(
     JNIEnv* /* env */, jobject /* this */, jfloat aspect, jint targetCells) {
