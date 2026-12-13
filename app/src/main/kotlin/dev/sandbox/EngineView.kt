@@ -13,8 +13,9 @@ import android.view.SurfaceView
 /**
  * EngineView: SurfaceView с vsync-циклом через Choreographer.
  *
- * ВАЖНО: в движок передаётся размер СЕТКИ СИМУЛЯЦИИ (tier), а не размер
- * экрана в пикселях: 720×1600 = 1.15M клеток — это выше MAX_CELLS.
+ * В движок передаётся размер СЕТКИ СИМУЛЯЦИИ (tier), а не пиксели экрана.
+ * Касания мапятся в клетки по той же формуле letterbox, что и рендер
+ * в EngineBridge.cpp (иначе кисть рисовала бы не под пальцем).
  */
 class EngineView @JvmOverloads constructor(
     context: Context,
@@ -59,7 +60,7 @@ class EngineView @JvmOverloads constructor(
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        // Ресайз поверхности обрабатывается в Rust (вьюпорт и data-texture)
+        // Ресайз поверхности обрабатывается в рендере (вьюпорт пересчитывается каждый кадр)
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -89,15 +90,40 @@ class EngineView @JvmOverloads constructor(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (engineHandle == 0L || nativeLoadError != null) return true
 
+        val (gx, gy) = toGridCoords(event.x, event.y)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
-                nativeInput(event.x, event.y, currentMaterial, ACTION_DOWN)
+                nativeInput(gx, gy, currentMaterial, ACTION_DOWN)
             MotionEvent.ACTION_MOVE ->
-                nativeInput(event.x, event.y, currentMaterial, ACTION_MOVE)
+                nativeInput(gx, gy, currentMaterial, ACTION_MOVE)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
-                nativeInput(event.x, event.y, currentMaterial, ACTION_UP)
+                nativeInput(gx, gy, currentMaterial, ACTION_UP)
         }
         return true
+    }
+
+    /**
+     * Пиксели экрана -> координаты клетки сетки.
+     * Та же формула letterbox, что в EngineBridge.cpp: сетка вписана по ширине
+     * и отцентрована по вертикали.
+     */
+    private fun toGridCoords(sx: Float, sy: Float): Pair<Float, Float> {
+        val vw = width.toFloat()
+        val vh = height.toFloat()
+        if (vw <= 0f || vh <= 0f) return 0f to 0f
+
+        var rw = vw
+        var rh = vw * GRID_H / GRID_W
+        if (rh > vh) {
+            rh = vh
+            rw = vh * GRID_W / GRID_H
+        }
+        val left = (vw - rw) / 2f
+        val top = (vh - rh) / 2f
+
+        val gx = ((sx - left) / rw * GRID_W).coerceIn(0f, (GRID_W - 1).toFloat())
+        val gy = ((sy - top) / rh * GRID_H).coerceIn(0f, (GRID_H - 1).toFloat())
+        return gx to gy
     }
 
     /** Текущий материал (устанавливается из UI). */
@@ -125,11 +151,9 @@ class EngineView @JvmOverloads constructor(
         private const val GRID_H = 270
 
         /**
-         * Если нативные библиотеки не загрузились — не убиваем процесс,
-         * а запоминаем причину и пишем её в logcat.
-         *
-         * Без @JvmField: у свойства есть собственный setter (private set),
-         * а @JvmField с ним не совместим.
+         * Причина, если нативные библиотеки не загрузились: без неё был бы
+         * краш вместо понятного сообщения. Без @JvmField — у свойства
+         * есть собственный setter, а это сочетание запрещено.
          */
         var nativeLoadError: String? = null
             private set
