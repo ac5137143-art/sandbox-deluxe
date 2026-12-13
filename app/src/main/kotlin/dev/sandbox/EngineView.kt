@@ -127,8 +127,10 @@ class EngineView @JvmOverloads constructor(
         /**
          * Если нативные библиотеки не загрузились — не убиваем процесс,
          * а запоминаем причину и пишем её в logcat.
+         *
+         * Без @JvmField: у свойства есть собственный setter (private set),
+         * а @JvmField с ним не совместим.
          */
-        @JvmField
         var nativeLoadError: String? = null
             private set
 
