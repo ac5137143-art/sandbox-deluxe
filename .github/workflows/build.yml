@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   build:
@@ -86,9 +87,8 @@ jobs:
           cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
           ls -lh ../app/src/main/jniLibs/*/ || true
 
-      # Регрессия, которая стоила нескольких итераций: без SONAME линкер
-      # пишет в DT_NEEDED абсолютный путь сборки, и на устройстве
-      # dlopen падает с UnsatisfiedLinkError.
+      # Без SONAME в DT_NEEDED попадает абсолютный путь сборки —
+      # и на устройстве dlopen падает с UnsatisfiedLinkError.
       - name: Verify engine-core SONAME
         working-directory: engine-core
         env:
@@ -100,7 +100,7 @@ jobs:
           echo '--- dynamic section ---'
           "$READELF" -d "$SO" | grep -E 'SONAME|NEEDED' || true
           "$READELF" -d "$SO" | grep -q 'SONAME.*libengine_core.so' \
-            || { echo "::error::в $SO нет SONAME libengine_core.so — на устройстве будет UnsatisfiedLinkError"; exit 1; }
+            || { echo "::error::в $SO нет SONAME libengine_core.so"; exit 1; }
 
       - name: Assemble debug APK
         env:
@@ -152,13 +152,6 @@ jobs:
           cp "$(ls app/build/outputs/apk/debug/*.apk | head -1)" dist/SandboxDeluxe.apk
           ls -lh dist/
 
-      - name: Upload debug APK (artifact)
-        uses: actions/upload-artifact@v4
-        with:
-          name: SandboxDeluxe-debug
-          path: dist/SandboxDeluxe.apk
-          if-no-files-found: error
-
       - name: Assemble release APK (unsigned)
         id: release
         continue-on-error: true
@@ -179,13 +172,24 @@ jobs:
           mkdir -p dist
           cp "$APK" dist/SandboxDeluxe-release-unsigned.apk
 
-      - name: Upload release APK (artifact)
-        if: steps.release_check.outcome == 'success'
-        uses: actions/upload-artifact@v4
-        with:
-          name: SandboxDeluxe-release-unsigned
-          path: dist/SandboxDeluxe-release-unsigned.apk
-          if-no-files-found: warn
+      # Чистим прошлые сборки: в релизе остаётся только свежая,
+      # старые APK (включая v1) удаляются до загрузки новых.
+      - name: Purge old APKs from release 'latest'
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          if gh release view latest >/dev/null 2>&1; then
+            names="$(gh release view latest --json assets --jq '.assets[].name' 2>/dev/null || true)"
+            for name in $names; do
+              [ -n "$name" ] || continue
+              echo "удаляю старый ассет: $name"
+              gh release delete-asset latest "$name" --yes || true
+            done
+          fi
+          echo '--- осталось в релизе ---'
+          gh release view latest --json assets --jq '.assets[].name' 2>/dev/null || true
 
       - name: Publish to release 'latest'
         if: github.ref == 'refs/heads/main'
@@ -194,9 +198,9 @@ jobs:
           tag_name: latest
           name: Sandbox Deluxe - latest build
           body: |
-            Автосборка из `main` (коммит ${{ github.sha }}).
+            Автосборка из `main` (коммит ${{ github.sha }}, версия 0.3.1).
 
-            **Ставится только один файл:** `SandboxDeluxe.apk` (debug-подпись, пакет `dev.sandbox.debug`, версия 0.3.1).
+            **Ставится только один файл:** `SandboxDeluxe.apk` (debug-подпись, пакет `dev.sandbox.debug`).
 
             `SandboxDeluxe-release-unsigned.apk` **не установится** — он без подписи.
 
@@ -208,12 +212,37 @@ jobs:
             dist/SandboxDeluxe-release-unsigned.apk
           fail_on_unmatched_files: false
 
-      - name: Upload build logs on failure
-        if: failure()
+      - name: Upload debug APK (artifact)
         uses: actions/upload-artifact@v4
         with:
-          name: build-failure-logs
-          path: |
-            app/build/outputs/logs/**
-            **/build/reports/**
-          if-no-files-found: ignore
+          name: SandboxDeluxe-debug
+          path: dist/SandboxDeluxe.apk
+          if-no-files-found: error
+
+      - name: Upload release APK (artifact)
+        if: steps.release_check.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SandboxDeluxe-release-unsigned
+          path: dist/SandboxDeluxe-release-unsigned.apk
+          if-no-files-found: warn
+
+      # И артефакты прошлых прогонов тоже чистим: остаются только артефакты
+      # текущего запуска (их мы исключаем по GITHUB_RUN_ID).
+      - name: Prune artifacts from previous runs
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT_RUN: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          ids="$(gh api "/repos/${{ github.repository }}/actions/artifacts?per_page=100" \
+                  --jq ".artifacts[] | select(.workflow_run.id != ($CURRENT_RUN | tonumber)) | .id" 2>/dev/null || true)"
+          count=0
+          for id in $ids; do
+            gh api -X DELETE "/repos/${{ github.repository }}/actions/artifacts/$id" >/dev/null 2>&1 && count=$((count+1)) || true
+          done
+          echo "удалено артефактов прошлых прогонов: $count"
+
+      - name: Report APK size
+        run: find app/build/outputs/apk -name '*.apk' -exec ls -lh {} \; || true
