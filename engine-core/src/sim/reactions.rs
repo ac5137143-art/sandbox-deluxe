@@ -1,56 +1,61 @@
 //! Таблица реакций: jump table 16×16 → u16.
 //!
 //! Нет ветвлений в хот-путь — только LUT lookup.
-//! Каждая пара (материала) → продукт (2 байта: high=mat_a, low=mat_b).
+//! Каждая пара → продукт: (mat_a << 8) | mat_b; 0 = реакции нет.
 
 use crate::world::Mat;
 
 /// Создаёт таблицу реакций 16×16.
-/// Возвращает [[u16; 16]; 16], где [a][b] = (mat_a << 8) | mat_b.
 pub fn build_reaction_lut() -> [[u16; 16]; 16] {
     let mut lut = [[0u16; 16]; 16];
 
-    let l = Mat::Lava as usize;
+    let e = Mat::Empty as usize;
+    let s = Mat::Sand as usize;
     let w = Mat::Water as usize;
-    let i = Mat::Ice as usize;
-    let ac = Mat::Acid as usize;
-    let st = Mat::Stone as usize;
-    let me = Mat::Metal as usize;
+    let l = Mat::Lava as usize;
     let f = Mat::Fire as usize;
-    let wd = Mat::Wood as usize;
+    let st = Mat::Steam as usize;
+    let sm = Mat::Smoke as usize;
+    let a = Mat::Acid as usize;
+    let m = Mat::Metal as usize;
+    let stone = Mat::Stone as usize;
+    let wood = Mat::Wood as usize;
+    let ice = Mat::Ice as usize;
     let o = Mat::Oil as usize;
 
-    // Lava + Water → Stone + Steam
-    lut[l][w] = ((Mat::Stone as u16) << 8) | (Mat::Steam as u16);
-    lut[w][l] = lut[l][w]; // симметрично
+    // helper: A превращается в X, B превращается в Y
+    let mut pair = |x: usize, y: usize, ax: u8, by: u8| {
+        let v = ((ax as u16) << 8) | (by as u16);
+        lut[x][y] = v;
+        lut[y][x] = v;
+    };
 
-    // Lava + Ice → Water
-    lut[l][i] = (Mat::Water as u16) << 8;
-    lut[i][l] = lut[l][i];
+    // Лава + вода → камень + пар
+    pair(l, w, Mat::Stone as u8, Mat::Steam as u8);
+    // Лава + лёд → вода (лёд тает) + пар
+    pair(l, ice, Mat::Water as u8, Mat::Steam as u8);
+    // Лава + песок → камень (спекание) + дым
+    pair(l, s, Mat::Stone as u8, Mat::Smoke as u8);
+    // Лава + дерево → огонь + дым (загорается)
+    pair(l, wood, Mat::Fire as u8, Mat::Smoke as u8);
 
-    // Acid + Stone → Smoke (растворяется)
-    lut[ac][st] = (Mat::Smoke as u16) << 8;
-    lut[st][ac] = lut[ac][st];
+    // Огонь сгорает, оставляя дым/пар
+    pair(f, wood, Mat::Smoke as u8, Mat::Fire as u8);
+    pair(f, o, Mat::Smoke as u8, Mat::Fire as u8);
+    pair(f, ice, Mat::Water as u8, Mat::Steam as u8);
+    pair(f, w, Mat::Steam as u8, Mat::Steam as u8);
 
-    // Acid + Metal → Smoke (растворяется)
-    lut[ac][me] = (Mat::Smoke as u16) << 8;
-    lut[me][ac] = lut[ac][me];
+    // Кислота растворяет: камень, металл, дерево, лёд
+    pair(a, stone, Mat::Smoke as u8, Mat::Empty as u8);
+    pair(a, m, Mat::Smoke as u8, Mat::Empty as u8);
+    pair(a, wood, Mat::Smoke as u8, Mat::Empty as u8);
+    pair(a, ice, Mat::Water as u8, Mat::Water as u8);
 
-    // Fire + Wood → Fire + Smoke
-    lut[f][wd] = ((Mat::Fire as u16) << 8) | (Mat::Smoke as u16);
-    lut[wd][f] = lut[f][wd];
+    // Небольшая страховка: явно пустая реакция с тарой в 0 (без изменений)
+    lut[e][e] = 0;
 
-    // Fire + Oil → Fire + Smoke
-    lut[f][o] = ((Mat::Fire as u16) << 8) | (Mat::Smoke as u16);
-    lut[o][f] = lut[f][o];
-
-    // Fire + Ice → Water
-    lut[f][i] = (Mat::Water as u16) << 8;
-    lut[i][f] = lut[f][i];
-
-    // Fire + Water → Steam
-    lut[f][w] = (Mat::Steam as u16) << 8;
-    lut[w][f] = lut[f][w];
+    // (дым и пар не участвуют как реагенты — только как продукты)
+    let _ = (st, sm);
 
     lut
 }
