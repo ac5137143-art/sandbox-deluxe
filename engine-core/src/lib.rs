@@ -4,14 +4,14 @@
 //! Симуляция клеток + GLES3 рендер, разделённые на потоки.
 
 pub mod ffi;
+pub mod grid;
 pub mod ring;
 pub mod render;
 pub mod scheduler;
 pub mod sim;
 pub mod world;
 
-/// Версия движка; должна совпадать с versionName в app/build.gradle.kts
-/// (проверяется в CI скриптом-валидатором).
+/// Версия движка; должна совпадать с versionName в app/build.gradle.kts.
 pub const ENGINE_VERSION: &str = "0.3.1";
 
 /// Версия в виде C-строки для JNI (логируется один раз при старте).
