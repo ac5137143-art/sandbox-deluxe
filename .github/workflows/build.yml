@@ -24,8 +24,17 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # ВАЖНО: без этого каждый раннер создаёт НОВЫЙ debug.keystore, и новая
+      # сборка не ставится поверх старой (INSTALL_FAILED_UPDATE_INCOMPATIBLE).
+      # Фиксированный ключ кэша = одна и та же подпись между прогонами.
+      - name: Stable debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
       - name: Gradle 8.13
-        uses: gradle/actions/setup-gradle@v4
+        uses: actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
 
@@ -95,7 +104,6 @@ jobs:
           set -euo pipefail
           READELF="$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-readelf | head -1)"
           SO="$(ls ../app/src/main/jniLibs/arm64-v8a/libengine_core.so | head -1)"
-          echo '--- dynamic section ---'
           "$READELF" -d "$SO" | grep -E 'SONAME|NEEDED' || true
           "$READELF" -d "$SO" | grep -q 'SONAME.*libengine_core.so' \
             || { echo "::error::в $SO нет SONAME libengine_core.so"; exit 1; }
@@ -137,11 +145,10 @@ jobs:
           echo '--- NEEDED у libnative-lib.so ---'
           "$READELF" -d /tmp/apkx/lib/arm64-v8a/libnative-lib.so | grep NEEDED || true
           if "$READELF" -d /tmp/apkx/lib/arm64-v8a/libnative-lib.so | grep NEEDED | grep -q '/'; then
-            echo "::error::DT_NEEDED содержит путь вместо имени — на устройстве будет UnsatisfiedLinkError"
+            echo "::error::DT_NEEDED содержит путь вместо имени"
             exit 1
           fi
 
-          echo '--- sha256 ---'
           sha256sum "$APK"
 
       - name: Stage debug APK
@@ -170,8 +177,39 @@ jobs:
           mkdir -p dist
           cp "$APK" dist/SandboxDeluxe-release-unsigned.apk
 
-      # В релизе всегда ровно один файл — свежий и устанавливаемый.
-      # Всё старое (включая v1 SandboxDeluxe.apk) удаляется до загрузки нового.
+      # Отпечаток подписи — в заметки релиза: по нему видно, менялся ли ключ
+      # (если менялся, новую сборку надо ставить после удаления старой).
+      - name: Signing fingerprint and release notes
+        run: |
+          set -uo pipefail
+          KS="$HOME/.android/debug.keystore"
+          FP="(keystore не найден)"
+          if [ -f "$KS" ]; then
+            FP="$(keytool -list -v -keystore "$KS" -storepass android -alias androiddebugkey 2>/dev/null | awk -F': ' '/SHA256:/ {print $2; exit}') || true"
+            [ -n "$FP" ] || FP="(не удалось прочитать)"
+          fi
+          APK_SHA="$(sha256sum dist/SandboxDeluxe.apk | cut -d' ' -f1)"
+          APK_SIZE="$(stat -c%s dist/SandboxDeluxe.apk)"
+          echo "SHA256 подписи: $FP"
+          {
+            echo "Свежая сборка из main (коммит ${{ github.sha }}), версия 0.3.1."
+            echo ""
+            echo "**Файл один: \`SandboxDeluxe.apk\`** — debug-подпись, пакет \`dev.sandbox.debug\`."
+            echo ""
+            echo '- размер: '"$APK_SIZE"' байт'
+            echo '- sha256 APK: `'"$APK_SHA"'`'
+            echo '- sha256 подписи: `'"$FP"'`'
+            echo ""
+            echo 'Установка: `adb install -r SandboxDeluxe.apk`.'
+            echo ''
+            echo 'Если Android пишет «Приложение не установлено» — один раз удалите старую сборку:'
+            echo '`adb uninstall dev.sandbox.debug` (или удалить с рабочего стола), затем поставить заново.'
+            echo ''
+            echo 'Режим отладки: переключатель «Отладка» внизу экрана — видны границы клеток,'
+            echo 'в logcat пишутся времена кадра.'
+          } > dist/RELEASE_NOTES.md
+          cat dist/RELEASE_NOTES.md
+
       - name: Purge old release assets
         if: github.ref == 'refs/heads/main'
         env:
@@ -193,18 +231,7 @@ jobs:
         with:
           tag_name: latest
           name: Sandbox Deluxe - latest build
-          body: |
-            Свежая сборка из `main` (коммит ${{ github.sha }}), версия **0.3.1**.
-
-            В релизе ровно один файл: **`SandboxDeluxe.apk`** — подписан debug-ключом, ставится сразу.
-            Пакет: `dev.sandbox.debug`.
-
-            ```
-            adb install -r SandboxDeluxe.apk
-            ```
-
-            Важно: рендер пока заглушка (M2) — экран пустой, в logcat будет
-            `engine-core 0.3.1 created: grid=480x270 surface=720x1600`.
+          body_path: dist/RELEASE_NOTES.md
           files: |
             dist/SandboxDeluxe.apk
           fail_on_unmatched_files: false
@@ -216,8 +243,6 @@ jobs:
           path: dist/SandboxDeluxe.apk
           if-no-files-found: error
 
-      # Неподписанный release — только во вкладке Actions, не в релизе,
-      # чтобы его случайно не поставили.
       - name: Upload release APK (artifact only)
         if: steps.release_check.outcome == 'success'
         uses: actions/upload-artifact@v4
@@ -226,7 +251,6 @@ jobs:
           path: dist/SandboxDeluxe-release-unsigned.apk
           if-no-files-found: warn
 
-      # Артефакты прошлых прогонов тоже чистим.
       - name: Prune artifacts from previous runs
         if: github.ref == 'refs/heads/main'
         env:
@@ -241,6 +265,3 @@ jobs:
             gh api -X DELETE "/repos/${{ github.repository }}/actions/artifacts/$id" >/dev/null 2>&1 && count=$((count+1)) || true
           done
           echo "удалено артефактов прошлых прогонов: $count"
-
-      - name: Report APK size
-        run: find app/build/outputs/apk -name '*.apk' -exec ls -lh {} \; || true
