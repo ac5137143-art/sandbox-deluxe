@@ -16,7 +16,6 @@ import java.util.Locale
  *
  * В движок передаётся размер СЕТКИ СИМУЛЯЦИИ (tier), а не пиксели экрана.
  * Касания мапятся в клетки по той же letterbox-формуле, что и рендер.
- * В режиме отладки рендер рисует границы клеток, а сюда собирается статистика.
  */
 class EngineView @JvmOverloads constructor(
     context: Context,
@@ -35,9 +34,14 @@ class EngineView @JvmOverloads constructor(
         isFocusableInTouchMode = true
     }
 
-    /** Режим отладки: границы клеток в рендере + тайминги в logcat и в UI. */
+    /**
+     * Режим отладки: границы клеток в рендере + тайминги.
+     * Сеттер идемпотентный: без этого на каждой рекомпозиции
+     * вызывался JNI и в logcat шёл мусор.
+     */
     var debugMode: Boolean = false
         set(value) {
+            if (field == value) return
             field = value
             if (nativeLoadError == null) {
                 nativeSetDebug(value)
@@ -124,9 +128,8 @@ class EngineView @JvmOverloads constructor(
     }
 
     /**
-     * Пиксели экрана -> координаты клетки сетки.
-     * Та же формула letterbox, что в EngineBridge.cpp: сетка вписана по ширине
-     * и отцентрована по вертикали.
+     * Пиксели экрана -> координаты клетки.
+     * Та же letterbox-формула, что в EngineBridge.cpp.
      */
     private fun toGridCoords(sx: Float, sy: Float): Pair<Float, Float> {
         val vw = width.toFloat()
