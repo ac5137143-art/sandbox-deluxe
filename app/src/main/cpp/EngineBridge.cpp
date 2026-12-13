@@ -2,10 +2,13 @@
 //
 // Конвейер: мир -> FBO (render_scale) -> апскейл в экранный rect.
 //
-// ИСТОРИЯ БАГА: шейдеры были записаны raw-строкой с переводом строки сразу
-// после R"SHADER(, поэтому "#version" оказывался на второй строке, и
-// компилятор Mali падал с P0005. Теперь строка начинается сразу с "#version",
-// а compileShader() на всякий случай срезает ведущие пробелы и BOM.
+// Две важные поправки, найденные по логам и описанию экрана:
+//  1) "#version" обязан быть в первой строке (было P0005 на Mali),
+//     поэтому строки начинаются сразу с "#version", а compileShader()
+//     дополнительно срезает ведущие пробелы и BOM.
+//  2) Мир хранится сверху вниз (строка 0 — верх), а FBO в GL адресуется
+//     снизу вверх — без Y-переворота в шейдере мира и картинка, и ввод
+//     оказались зеркальными по вертикали.
 
 #include <jni.h>
 #include <android/native_window.h>
@@ -24,12 +27,17 @@
 #ifndef EGL_OPENGL_ES3_BIT_KHR
 #define EGL_OPENGL_ES3_BIT_KHR 0x00000040
 #endif
+#ifndef EGL_OPENGL_ES2_BIT
+#define EGL_OPENGL_ES2_BIT 0x00000004
+#endif
 
 static const float kRenderScale = 0.8f;
 
 extern "C" {
     const char* engine_version();
     unsigned long engine_max_cells();
+    int engine_suggest_grid(float aspect, unsigned long target_cells,
+                            unsigned int* out_w, unsigned int* out_h);
     void* engine_create(unsigned long width, unsigned long height);
     void engine_destroy(void* handle);
     void engine_step(void* handle);
@@ -42,7 +50,6 @@ extern "C" {
     int engine_grid_dims(void* handle, unsigned int* w, unsigned int* h);
 }
 
-// ВНИМАНИЕ: "#version" должен быть в самом начале строки.
 static const char* kVertexShader = R"SHADER(#version 300 es
 out vec2 vUV;
 void main() {
@@ -65,19 +72,19 @@ uniform float uTime;
 uniform float uDebug;
 
 vec3 palette(uint m) {
-    if (m == 1u)  return vec3(0.83, 0.68, 0.28);
-    if (m == 2u)  return vec3(0.16, 0.42, 0.82);
-    if (m == 3u)  return vec3(1.00, 0.36, 0.08);
-    if (m == 4u)  return vec3(1.00, 0.74, 0.22);
-    if (m == 5u)  return vec3(0.80, 0.86, 0.92);
-    if (m == 6u)  return vec3(0.34, 0.34, 0.38);
-    if (m == 7u)  return vec3(0.55, 0.92, 0.24);
-    if (m == 8u)  return vec3(0.62, 0.64, 0.68);
-    if (m == 9u)  return vec3(0.46, 0.44, 0.41);
-    if (m == 10u) return vec3(0.46, 0.31, 0.17);
-    if (m == 11u) return vec3(0.72, 0.89, 0.96);
-    if (m == 12u) return vec3(0.36, 0.29, 0.21);
-    if (m == 13u) return vec3(0.26, 0.27, 0.30);
+    if (m == 1u)  return vec3(0.85, 0.70, 0.30);
+    if (m == 2u)  return vec3(0.20, 0.50, 0.92);
+    if (m == 3u)  return vec3(1.00, 0.38, 0.08);
+    if (m == 4u)  return vec3(1.00, 0.76, 0.24);
+    if (m == 5u)  return vec3(0.85, 0.90, 0.95);
+    if (m == 6u)  return vec3(0.40, 0.40, 0.44);
+    if (m == 7u)  return vec3(0.60, 0.95, 0.28);
+    if (m == 8u)  return vec3(0.68, 0.70, 0.74);
+    if (m == 9u)  return vec3(0.52, 0.50, 0.46);
+    if (m == 10u) return vec3(0.52, 0.35, 0.19);
+    if (m == 11u) return vec3(0.76, 0.92, 0.98);
+    if (m == 12u) return vec3(0.40, 0.32, 0.23);
+    if (m == 13u) return vec3(0.30, 0.31, 0.34);
     return vec3(0.07, 0.09, 0.11);
 }
 
@@ -128,7 +135,9 @@ float valueNoise(vec2 p) {
 }
 
 void main() {
-    ivec2 texel = clamp(ivec2(vUV * uGrid), ivec2(0), ivec2(uGrid) - 1);
+    // Y-переворот: мир сверху вниз, FBO снизу вверх
+    vec2 gridUv = vec2(vUV.x, 1.0 - vUV.y);
+    ivec2 texel = clamp(ivec2(gridUv * uGrid), ivec2(0), ivec2(uGrid) - 1);
     uint m = texelFetch(uId, texel, 0).r;
     vec3 col = palette(m);
 
@@ -143,13 +152,13 @@ void main() {
     }
     vec3 n = normalize(vec3(-vec2(dR - dC, dD - dC) * 2.5, 1.0));
     float ndl = max(dot(n, normalize(vec3(-0.45, -0.60, 0.66))), 0.0);
-    col *= 0.55 + 0.55 * ndl;
+    col *= 0.72 + 0.42 * ndl;
 
     float sc = detailScale(m);
     vec2 cell = vec2(texel);
     float n1 = valueNoise(cell * 0.30 * sc);
     float n2 = valueNoise(cell * 1.60 * sc);
-    col *= 0.88 + 0.18 * n1 + 0.07 * n2;
+    col *= 0.90 + 0.16 * n1 + 0.06 * n2;
 
     float liquid = isLiquid(m) ? 1.0 : 0.0;
     col += liquid * 0.30 * pow(ndl, 6.0);
@@ -167,12 +176,12 @@ void main() {
     }
 
     if (uDebug > 0.5) {
-        vec2 f = fract(vUV * uGrid);
+        vec2 f = fract(gridUv * uGrid);
         float line = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
-        if (line < 0.04) {
-            col = mix(col, vec3(0.10, 1.00, 0.20), 0.50);
+        if (line < 0.03) {
+            col = mix(col, vec3(0.10, 1.00, 0.20), 0.45);
         }
-        col = mix(col, vec3(0.20, 0.90, 0.40), 0.06);
+        col = mix(col, vec3(0.20, 0.90, 0.40), 0.04);
     }
 
     fragColor = vec4(col, 1.0);
@@ -244,8 +253,8 @@ static Renderer g_r;
 static void* g_engine = nullptr;
 static ANativeWindow* g_window = nullptr;
 
-/// Срезает ведущие пробелы/переводы строк и UTF-8 BOM:
-/// "#version" обязан быть в первой строке, иначе Mali ругается P0005.
+/// Срезает ведущие пробелы/переводы строк и UTF-8 BOM: "#version" обязан
+/// быть в первой строке, иначе Mali ругается P0005.
 static const char* sanitizeShaderSource(const char* src) {
     if (src == nullptr) {
         return src;
@@ -394,10 +403,9 @@ static bool initEgl(ANativeWindow* window, int gridW, int gridH) {
     }
     LOGI("EGL %d.%d", major, minor);
 
-    // Сначала ES3, при неудаче — ES2
     if (!tryCreateContext(EGL_OPENGL_ES3_BIT_KHR, 3)) {
         LOGE("ES3-контекст не создался (0x%x), пробую ES2", eglGetError());
-        if (!tryCreateContext(0x00000004 /* EGL_OPENGL_ES2_BIT */, 2)) {
+        if (!tryCreateContext(EGL_OPENGL_ES2_BIT, 2)) {
             LOGE("eglCreateContext failed: 0x%x", eglGetError());
             return false;
         }
@@ -554,7 +562,6 @@ static void drawFrame(ANativeWindow* window) {
     const float renderMs =
         static_cast<float>(std::chrono::duration<double, std::milli>(done - started).count());
 
-    // Отдаём честные тайминги в Rust (иначе панель отладки показывает нули)
     float simMs = 0.0f, r = 0.0f, f = 0.0f;
     unsigned char tier = 0;
     if (engine_stats(g_engine, &simMs, &r, &f, &tier) == 0) {
@@ -610,6 +617,25 @@ static void shutdownEgl() {
 }
 
 // ---------------- JNI ----------------
+
+/// Возвращает упакованные размеры сетки: (width << 32) | height.
+/// Kotlin спрашивает их по пропорциям своей области просмотра.
+extern "C" JNIEXPORT jlong JNICALL
+Java_dev_sandbox_EngineView_nativeSuggestGrid(
+    JNIEnv* /* env */, jobject /* this */, jfloat aspect, jint targetCells) {
+
+    unsigned int w = 480, h = 270;
+    const int rc = engine_suggest_grid(aspect,
+                                       static_cast<unsigned long>(targetCells),
+                                       &w, &h);
+    if (rc != 0) {
+        LOGE("engine_suggest_grid вернул %d, использую 480x270", rc);
+        w = 480;
+        h = 270;
+    }
+    LOGI("suggested grid: %ux%u (aspect=%.3f, target=%d)", w, h, aspect, targetCells);
+    return (static_cast<jlong>(w) << 32) | static_cast<jlong>(h & 0xFFFFFFFFu);
+}
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_dev_sandbox_EngineView_nativeCreate(
@@ -667,7 +693,7 @@ Java_dev_sandbox_EngineView_nativeSetDebug(
 
     const bool value = (enabled == JNI_TRUE);
     if (value == g_r.debug) {
-        return; // без спама в логе на каждой рекомпозиции
+        return;
     }
     g_r.debug = value;
     LOGI("debug mode: %s", g_r.debug ? "on" : "off");
