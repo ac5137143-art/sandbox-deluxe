@@ -1,7 +1,6 @@
 //! Branchless motion: предрасчитанные move_mask + density_lut.
 //!
-//! Основная логика в world.rs (apply_motion).
-//! Здесь — вспомогательные функции и таблицы.
+//! Основная логика в world.rs (apply_motion). Здесь — таблицы и правила.
 
 use crate::world::Mat;
 
@@ -12,27 +11,25 @@ pub const DIR_DOWN_RIGHT: u8 = 0b0000_0100;
 pub const DIR_LEFT: u8 = 0b0000_1000;
 pub const DIR_RIGHT: u8 = 0b0001_0000;
 pub const DIR_UP: u8 = 0b0010_0000;
-pub const DIR_UP_LEFT: u8 = 0b0100_0000;
-pub const DIR_UP_RIGHT: u8 = 0b1000_0000;
 
-/// Возвращает маску направлений для материала.
+/// Маска направлений: что материал вообще способен делать.
+/// Порядок обхода в world.rs: down, down-left, down-right, left, right, up —
+/// поэтому биты up-left/up-right здесь не используются.
 #[inline(always)]
 pub fn get_move_mask(mat: Mat) -> u8 {
     match mat {
-        Mat::Empty | Mat::Wall | Mat::Metal | Mat::Stone => 0,
+        Mat::Empty | Mat::Wall | Mat::Metal | Mat::Stone | Mat::Wood | Mat::Ice => 0,
         Mat::Sand => DIR_DOWN | DIR_DOWN_LEFT | DIR_DOWN_RIGHT,
         Mat::Water => DIR_DOWN | DIR_DOWN_LEFT | DIR_DOWN_RIGHT | DIR_LEFT | DIR_RIGHT,
-        Mat::Lava => DIR_DOWN | DIR_DOWN_LEFT | DIR_DOWN_RIGHT,
-        Mat::Fire => DIR_UP,
-        Mat::Steam => DIR_UP,
-        Mat::Smoke => DIR_UP | DIR_LEFT | DIR_RIGHT,
+        Mat::Lava => DIR_DOWN | DIR_LEFT | DIR_RIGHT,
         Mat::Acid => DIR_DOWN | DIR_DOWN_LEFT | DIR_DOWN_RIGHT | DIR_LEFT | DIR_RIGHT,
-        Mat::Oil => DIR_DOWN | DIR_DOWN_LEFT | DIR_DOWN_RIGHT,
-        Mat::Wood | Mat::Ice => 0,
+        Mat::Oil => DIR_DOWN | DIR_DOWN_LEFT | DIR_DOWN_RIGHT | DIR_LEFT | DIR_RIGHT,
+        Mat::Fire | Mat::Steam => DIR_UP,
+        Mat::Smoke => DIR_UP | DIR_LEFT | DIR_RIGHT,
     }
 }
 
-/// Возвращает плотность материала (для замены при падении).
+/// Плотность материала (для замены при падении).
 #[inline(always)]
 pub fn get_density(mat: Mat) -> f32 {
     match mat {
@@ -53,10 +50,15 @@ pub fn get_density(mat: Mat) -> f32 {
     }
 }
 
-/// Проверяет, может ли материал a заменить материал b при падении.
+/// Может ли материал `a` занять клетку с материалом `b`.
+///
+/// Правила (те же, что в шейдере EngineBridge.cpp):
+/// - статичные материалы не вытесняются (включая дерево и лёд — это твёрдые тела);
+/// - в пустоту — всегда;
+/// - иначе вытесняет только более плотный.
 #[inline(always)]
 pub fn can_replace(a: Mat, b: Mat) -> bool {
-    if b == Mat::Wall || b == Mat::Metal || b == Mat::Stone {
+    if a.is_static() || b.is_static() {
         return false;
     }
     if b == Mat::Empty {
