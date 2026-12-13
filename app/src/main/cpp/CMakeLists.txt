@@ -1,18 +1,20 @@
 cmake_minimum_required(VERSION 3.22.1)
 project("sandbox" LANGUAGES CXX)
 
-# JNI-мост: только передача вызовов в Rust (engine-core)
+# JNI-мост + EGL/GLES3 рендер (M2a)
 add_library(native-lib SHARED EngineBridge.cpp)
 target_compile_features(native-lib PRIVATE cxx_std_17)
 
-# ANativeWindow_* живёт в libandroid.so, лог — в liblog.so
+# libandroid — ANativeWindow_*; liblog — логи
 find_library(android-lib android)
 find_library(log-lib log)
 
+# EGL и GLES3 — нужны для реального рендера
+find_library(egl-lib EGL)
+find_library(gles-lib GLESv3)
+
 # Rust собирается ДО gradle (cargo ndk -o app/src/main/jniLibs).
-# ВАЖНО: cargo заменяет дефис в имени пакета на подчёркивание,
-# поэтому пакет engine-core даёт файл libengine_core.so, а НЕ libengine-core.so.
-# Ищем по маске, чтобы переименование пакета не ломало сборку.
+# Cargo заменяет дефис на подчёркивание: пакет engine-core -> libengine_core.so.
 file(GLOB ENGINE_CORE_CANDIDATES
     "${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libengine*.so")
 
@@ -34,4 +36,6 @@ set_target_properties(engine-core PROPERTIES
 target_link_libraries(native-lib
     ${log-lib}
     ${android-lib}
+    ${egl-lib}
+    ${gles-lib}
     engine-core)
