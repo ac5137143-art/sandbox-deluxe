@@ -1,9 +1,14 @@
 // EngineBridge.cpp — JNI glue + EGL/GLES3 рендер.
 //
-// M2a: полный экранный треугольник, текстура GL_R8UI (materialId), палитра,
-// нормали из градиента плотности, блики для жидкостей, эмиссия лавы/огня,
-// зерно поверхности и режим отладки (сетка + времена кадра).
-// M2b: detail-атлас, карта света 1/4 res, bloom, ACES (engine-core/shaders).
+// Конвейер (две ступени, как учат DLSS/FSR: восстановить дешевле, чем рисовать):
+//   1) мир -> FBO в пониженном разрешении (render_scale),
+//   2) апскейл с ограничением ореолов -> экран.
+//
+// Особенности ради Mali-G57 (1 шейдерный кластер, fill-rate bound):
+// - нет выборок текстуры в шейдере мира: detail процедурный (хеш + value noise);
+// - нет sin/pow в хот-пути зерна: SFU на Valhall вчетверо медленнее FMA;
+// - шейдеры компилируются один раз при создании контекста, адреса
+//   uniform'ов кэшированы.
 
 #include <jni.h>
 #include <android/native_window.h>
@@ -22,6 +27,9 @@
 #ifndef EGL_OPENGL_ES3_BIT_KHR
 #define EGL_OPENGL_ES3_BIT_KHR 0x00000040
 #endif
+
+// Мир рисуется в пониженном разрешении; 0.8 = компромисс из docs/RENDER_PIPELINE.md
+static const float kRenderScale = 0.8f;
 
 // ---------------- C-API из engine-core (Rust) ----------------
 extern "C" {
@@ -47,7 +55,8 @@ void main() {
 }
 )SHADER";
 
-static const char* kFragmentShader = R"SHADER(
+// Шейдер мира: Паттерн 1 выборка (materialId) + ALU-детали без текстур
+static const char* kWorldFragmentShader = R"SHADER(
 #version 300 es
 precision mediump float;
 precision highp usampler2D;
@@ -77,7 +86,7 @@ vec3 palette(uint m) {
     return vec3(0.07, 0.09, 0.11);
 }
 
-// Плотности — те же, что в engine-core/src/sim/motion.rs
+// Плотности должны совпадать с engine-core/src/sim/motion.rs
 float density(uint m) {
     if (m == 1u)  return 1.6;
     if (m == 2u)  return 1.0;
@@ -95,8 +104,36 @@ float density(uint m) {
     return 0.0;
 }
 
+// Крупность деталей: у разных материалов своя, чтобы песок не выглядел как камень
+float detailScale(uint m) {
+    if (m == 1u)  return 1.10; // sand
+    if (m == 9u)  return 0.55; // stone
+    if (m == 10u) return 0.35; // wood — волокна
+    if (m == 11u) return 0.80; // ice — грани
+    if (m == 8u)  return 1.30; // metal — мелкое зерно
+    return 0.70;
+}
+
 bool isLiquid(uint m) { return m == 2u || m == 3u || m == 7u || m == 12u; }
 bool isEmissive(uint m) { return m == 3u || m == 4u; }
+
+// Без sin и без текстур — только ALU
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float valueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
 
 void main() {
     ivec2 texel = clamp(ivec2(vUV * uGrid), ivec2(0), ivec2(uGrid) - 1);
@@ -104,7 +141,7 @@ void main() {
 
     vec3 col = palette(m);
 
-    // нормаль из градиента плотности — поверхность перестаёт быть плоской
+    // Нормаль из градиента плотности
     float dC = density(m);
     float dR = dC;
     float dD = dC;
@@ -114,34 +151,34 @@ void main() {
     if (texel.y + 1 < int(uGrid.y)) {
         dD = density(texelFetch(uId, texel + ivec2(0, 1), 0).r);
     }
-
     vec2 grad = vec2(dR - dC, dD - dC);
     vec3 n = normalize(vec3(-grad * 2.5, 1.0));
-    vec3 lightDir = normalize(vec3(-0.45, -0.60, 0.66));
-    float ndl = max(dot(n, lightDir), 0.0);
+    float ndl = max(dot(n, normalize(vec3(-0.45, -0.60, 0.66))), 0.0);
     col *= 0.55 + 0.55 * ndl;
 
-    // жидкости: узкий блик + светлая кромка
-    float liquid = isLiquid(m) ? 1.0 : 0.0;
-    col += liquid * 0.35 * pow(ndl, 6.0);
-    col += liquid * 0.18 * (1.0 - clamp(n.z, 0.0, 1.0));
+    // Процедурный detail (замена detail-атласа на этом этапе)
+    float sc = detailScale(m);
+    vec2 cell = vec2(texel);
+    float n1 = valueNoise(cell * 0.30 * sc);
+    float n2 = valueNoise(cell * 1.60 * sc);
+    col *= 0.88 + 0.18 * n1 + 0.07 * n2;
 
-    // лава и огонь светятся и слегка пульсируют
+    // Жидкости: блик и кромка
+    float liquid = isLiquid(m) ? 1.0 : 0.0;
+    col += liquid * 0.30 * pow(ndl, 6.0);
+    col += liquid * 0.16 * (1.0 - clamp(n.z, 0.0, 1.0));
+
+    // Лава/огонь светятся (uTime — единственный источник анимации)
     if (isEmissive(m)) {
-        float pulse = 0.85 + 0.15 * sin(uTime * 3.0 + float(texel.x) * 0.35 + float(texel.y) * 0.2);
-        col *= pulse * 1.35;
-        col += vec3(0.35, 0.12, 0.0) * pulse;
+        float pulse = 0.88 + 0.12 * n2;
+        col *= pulse * 1.30;
+        col += vec3(0.30, 0.10, 0.0);
     }
 
-    // мелкое зерно вместо плотной заливки
-    float grain = fract(sin(float(texel.x) * 12.9898 + float(texel.y) * 78.233) * 43758.5453);
-    col *= 0.94 + 0.12 * grain;
-
-    // подсветка верхней кромки материала
+    // Кромка материала
     ivec2 below = texel + ivec2(0, 1);
     if (below.y < int(uGrid.y)) {
-        uint mb = texelFetch(uId, below, 0).r;
-        if (mb != m) col += vec3(0.09);
+        if (texelFetch(uId, below, 0).r != m) col += vec3(0.08);
     }
 
     if (uDebug > 0.5) {
@@ -150,10 +187,39 @@ void main() {
         if (line < 0.04) {
             col = mix(col, vec3(0.10, 1.00, 0.20), 0.50);
         }
-        col = mix(col, vec3(0.20, 0.90, 0.40), 0.08);
+        col = mix(col, vec3(0.20, 0.90, 0.40), 0.06);
     }
 
     fragColor = vec4(col, 1.0);
+}
+)SHADER";
+
+// Апскейл: 5 выборок + ограничение ореолов по локальному min/max
+static const char* kUpscaleFragmentShader = R"SHADER(
+#version 300 es
+precision mediump float;
+
+in vec2 vUV;
+out vec4 fragColor;
+
+uniform sampler2D uSrc;
+uniform vec2 uSrcTexel;
+uniform float uSharp;
+
+void main() {
+    vec3 c = texture(uSrc, vUV).rgb;
+    vec3 l = texture(uSrc, vUV - vec2(uSrcTexel.x, 0.0)).rgb;
+    vec3 r = texture(uSrc, vUV + vec2(uSrcTexel.x, 0.0)).rgb;
+    vec3 d = texture(uSrc, vUV - vec2(0.0, uSrcTexel.y)).rgb;
+    vec3 u = texture(uSrc, vUV + vec2(0.0, uSrcTexel.y)).rgb;
+
+    vec3 mn = min(min(min(l, r), min(d, u)), c);
+    vec3 mx = max(max(max(l, r), max(d, u)), c);
+    vec3 amp = clamp(min(mn, vec3(1.0) - mx) / max(mx, vec3(1e-4)), 0.0, 1.0);
+    vec3 k = amp * uSharp * 0.12;
+
+    vec3 sharpened = c + k * (4.0 * c - l - r - d - u);
+    fragColor = vec4(clamp(sharpened, mn - 0.02, mx + 0.02), 1.0);
 }
 )SHADER";
 
@@ -163,14 +229,24 @@ struct Renderer {
     EGLContext context = EGL_NO_CONTEXT;
     EGLConfig config = nullptr;
 
-    GLuint program = 0;
-    GLuint texture = 0;
+    GLuint programWorld = 0;
+    GLuint programUpscale = 0;
     GLuint vao = 0;
+
+    GLuint texIds = 0;
+    GLuint fbo = 0;
+    GLuint texWorld = 0;
+    int fboW = 0;
+    int fboH = 0;
 
     GLint uIdLoc = -1;
     GLint uGridLoc = -1;
     GLint uTimeLoc = -1;
     GLint uDebugLoc = -1;
+
+    GLint uSrcLoc = -1;
+    GLint uSrcTexelLoc = -1;
+    GLint uSharpLoc = -1;
 
     int gridW = 0;
     int gridH = 0;
@@ -207,9 +283,9 @@ static GLuint compileShader(GLenum type, const char* src) {
     return sh;
 }
 
-static GLuint buildProgram() {
+static GLuint buildProgram(const char* fragmentSrc) {
     GLuint vs = compileShader(GL_VERTEX_SHADER, kVertexShader);
-    GLuint fs = compileShader(GL_FRAGMENT_SHADER, kFragmentShader);
+    GLuint fs = compileShader(GL_FRAGMENT_SHADER, fragmentSrc);
     if (vs == 0 || fs == 0) {
         return 0;
     }
@@ -231,6 +307,45 @@ static GLuint buildProgram() {
         return 0;
     }
     return p;
+}
+
+static bool ensureTargets(int w, int h) {
+    if (g_r.fbo != 0 && g_r.fboW == w && g_r.fboH == h) {
+        return true;
+    }
+
+    if (g_r.texWorld != 0) {
+        glDeleteTextures(1, &g_r.texWorld);
+        g_r.texWorld = 0;
+    }
+    if (g_r.fbo != 0) {
+        glDeleteFramebuffers(1, &g_r.fbo);
+        g_r.fbo = 0;
+    }
+
+    glGenTextures(1, &g_r.texWorld);
+    glBindTexture(GL_TEXTURE_2D, g_r.texWorld);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+    glGenFramebuffers(1, &g_r.fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_r.fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_r.texWorld, 0);
+
+    const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        LOGE("FBO incomplete: 0x%x", status);
+        return false;
+    }
+
+    g_r.fboW = w;
+    g_r.fboH = h;
+    LOGI("render targets: %dx%d (render_scale=%.2f)", w, h, kRenderScale);
+    return true;
 }
 
 static bool initEgl(ANativeWindow* window, int gridW, int gridH) {
@@ -288,17 +403,22 @@ static bool initEgl(ANativeWindow* window, int gridW, int gridH) {
          version ? reinterpret_cast<const char*>(version) : "?",
          glRenderer ? reinterpret_cast<const char*>(glRenderer) : "?");
 
-    g_r.program = buildProgram();
-    if (g_r.program == 0) {
+    g_r.programWorld = buildProgram(kWorldFragmentShader);
+    g_r.programUpscale = buildProgram(kUpscaleFragmentShader);
+    if (g_r.programWorld == 0 || g_r.programUpscale == 0) {
         return false;
     }
-    g_r.uIdLoc = glGetUniformLocation(g_r.program, "uId");
-    g_r.uGridLoc = glGetUniformLocation(g_r.program, "uGrid");
-    g_r.uTimeLoc = glGetUniformLocation(g_r.program, "uTime");
-    g_r.uDebugLoc = glGetUniformLocation(g_r.program, "uDebug");
 
-    glGenTextures(1, &g_r.texture);
-    glBindTexture(GL_TEXTURE_2D, g_r.texture);
+    g_r.uIdLoc = glGetUniformLocation(g_r.programWorld, "uId");
+    g_r.uGridLoc = glGetUniformLocation(g_r.programWorld, "uGrid");
+    g_r.uTimeLoc = glGetUniformLocation(g_r.programWorld, "uTime");
+    g_r.uDebugLoc = glGetUniformLocation(g_r.programWorld, "uDebug");
+    g_r.uSrcLoc = glGetUniformLocation(g_r.programUpscale, "uSrc");
+    g_r.uSrcTexelLoc = glGetUniformLocation(g_r.programUpscale, "uSrcTexel");
+    g_r.uSharpLoc = glGetUniformLocation(g_r.programUpscale, "uSharp");
+
+    glGenTextures(1, &g_r.texIds);
+    glBindTexture(GL_TEXTURE_2D, g_r.texIds);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -312,10 +432,6 @@ static bool initEgl(ANativeWindow* window, int gridW, int gridH) {
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
-
-    glClearColor(0.05f, 0.06f, 0.08f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    eglSwapBuffers(g_r.display, g_r.surface);
 
     g_r.gridW = gridW;
     g_r.gridH = gridH;
@@ -331,21 +447,17 @@ static void drawFrame(ANativeWindow* window) {
 
     const auto started = std::chrono::steady_clock::now();
 
-    int surfW = ANativeWindow_getWidth(window);
-    int surfH = ANativeWindow_getHeight(window);
+    const int surfW = ANativeWindow_getWidth(window);
+    const int surfH = ANativeWindow_getHeight(window);
     if (surfW <= 0 || surfH <= 0) {
         return;
     }
 
-    // Та же letterbox-формула, что в EngineView.kt (иначе кисть мимо пальца)
-    int rectW = surfW;
-    int rectH = static_cast<int>(static_cast<long long>(surfW) * g_r.gridH / g_r.gridW);
-    if (rectH > surfH) {
-        rectH = surfH;
-        rectW = static_cast<int>(static_cast<long long>(surfH) * g_r.gridW / g_r.gridH);
+    const int fboW = (surfW * 4 / 5 > 0) ? (surfW * 4 / 5) : surfW; // 0.8
+    const int fboH = (surfH * 4 / 5 > 0) ? (surfH * 4 / 5) : surfH;
+    if (!ensureTargets(fboW, fboH)) {
+        return;
     }
-    const int rectX = (surfW - rectW) / 2;
-    const int rectY = (surfH - rectH) / 2;
 
     unsigned int gw = 0, gh = 0;
     if (engine_grid_dims(g_engine, &gw, &gh) != 0 || gw == 0 || gh == 0) {
@@ -353,13 +465,26 @@ static void drawFrame(ANativeWindow* window) {
     }
     const unsigned char* cells = engine_grid_ptr(g_engine);
 
-    glViewport(0, 0, surfW, surfH);
+    // Letterbox внутри FBO — пропорции те же, что в EngineView.toGridCoords()
+    int rectW = fboW;
+    int rectH = static_cast<int>(static_cast<long long>(fboW) * g_r.gridH / g_r.gridW);
+    if (rectH > fboH) {
+        rectH = fboH;
+        rectW = static_cast<int>(static_cast<long long>(fboH) * g_r.gridW / g_r.gridH);
+    }
+    const int rectX = (fboW - rectW) / 2;
+    const int rectY = (fboH - rectH) / 2;
+
+    // --- Проход 1: мир в пониженном разрешении ---
+    glBindFramebuffer(GL_FRAMEBUFFER, g_r.fbo);
+    glViewport(0, 0, fboW, fboH);
+    glClearColor(0.04f, 0.05f, 0.07f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
     if (cells != nullptr
         && static_cast<int>(gw) == g_r.gridW
         && static_cast<int>(gh) == g_r.gridH) {
-        glBindTexture(GL_TEXTURE_2D, g_r.texture);
+        glBindTexture(GL_TEXTURE_2D, g_r.texIds);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0,
                         static_cast<GLsizei>(gw), static_cast<GLsizei>(gh),
                         GL_RED_INTEGER, GL_UNSIGNED_BYTE, cells);
@@ -368,9 +493,9 @@ static void drawFrame(ANativeWindow* window) {
     g_r.time += 1.0f / 60.0f;
 
     glViewport(rectX, rectY, rectW, rectH);
-    glUseProgram(g_r.program);
+    glUseProgram(g_r.programWorld);
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, g_r.texture);
+    glBindTexture(GL_TEXTURE_2D, g_r.texIds);
     if (g_r.uIdLoc >= 0) {
         glUniform1i(g_r.uIdLoc, 0);
     }
@@ -388,6 +513,29 @@ static void drawFrame(ANativeWindow* window) {
     glBindVertexArray(g_r.vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
+    // --- Проход 2: апскейл на экран ---
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, surfW, surfH);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    glUseProgram(g_r.programUpscale);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, g_r.texWorld);
+    if (g_r.uSrcLoc >= 0) {
+        glUniform1i(g_r.uSrcLoc, 0);
+    }
+    if (g_r.uSrcTexelLoc >= 0) {
+        glUniform2f(g_r.uSrcTexelLoc,
+                    1.0f / static_cast<GLfloat>(fboW),
+                    1.0f / static_cast<GLfloat>(fboH));
+    }
+    if (g_r.uSharpLoc >= 0) {
+        glUniform1f(g_r.uSharpLoc, 0.65f);
+    }
+    glBindVertexArray(g_r.vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
     eglSwapBuffers(g_r.display, g_r.surface);
 
     if (g_r.debug) {
@@ -396,9 +544,9 @@ static void drawFrame(ANativeWindow* window) {
         g_r.frameAccumMs += ms;
         g_r.frameCount++;
         if (g_r.frameCount % 60 == 0) {
-            LOGI("[debug] frame avg %.2f ms over %d frames (grid=%dx%d, surface=%dx%d)",
+            LOGI("[debug] frame avg %.2f ms over %d frames (world %dx%d, screen %dx%d, grid %dx%d)",
                  g_r.frameAccumMs / g_r.frameCount, g_r.frameCount,
-                 g_r.gridW, g_r.gridH, surfW, surfH);
+                 fboW, fboH, surfW, surfH, g_r.gridW, g_r.gridH);
             g_r.frameCount = 0;
             g_r.frameAccumMs = 0.0;
         }
@@ -412,17 +560,29 @@ static void shutdownEgl() {
 
     eglMakeCurrent(g_r.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 
-    if (g_r.texture != 0) {
-        glDeleteTextures(1, &g_r.texture);
-        g_r.texture = 0;
+    if (g_r.texIds != 0) {
+        glDeleteTextures(1, &g_r.texIds);
+        g_r.texIds = 0;
+    }
+    if (g_r.texWorld != 0) {
+        glDeleteTextures(1, &g_r.texWorld);
+        g_r.texWorld = 0;
+    }
+    if (g_r.fbo != 0) {
+        glDeleteFramebuffers(1, &g_r.fbo);
+        g_r.fbo = 0;
     }
     if (g_r.vao != 0) {
         glDeleteVertexArrays(1, &g_r.vao);
         g_r.vao = 0;
     }
-    if (g_r.program != 0) {
-        glDeleteProgram(g_r.program);
-        g_r.program = 0;
+    if (g_r.programWorld != 0) {
+        glDeleteProgram(g_r.programWorld);
+        g_r.programWorld = 0;
+    }
+    if (g_r.programUpscale != 0) {
+        glDeleteProgram(g_r.programUpscale);
+        g_r.programUpscale = 0;
     }
     if (g_r.surface != EGL_NO_SURFACE) {
         eglDestroySurface(g_r.display, g_r.surface);
@@ -434,6 +594,8 @@ static void shutdownEgl() {
     }
     eglTerminate(g_r.display);
     g_r.display = EGL_NO_DISPLAY;
+    g_r.fboW = 0;
+    g_r.fboH = 0;
     g_r.ready = false;
 }
 
