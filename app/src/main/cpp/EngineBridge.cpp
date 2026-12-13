@@ -1,14 +1,16 @@
 // EngineBridge.cpp — JNI glue + EGL/GLES3 рендер.
 //
-// Конвейер (две ступени, как учат DLSS/FSR: восстановить дешевле, чем рисовать):
-//   1) мир -> FBO в пониженном разрешении (render_scale),
-//   2) апскейл с ограничением ореолов -> экран.
+// Конвейер (две ступени):
+//   1) мир  -> FBO ровно размера rect*render_scale;
+//   2) апскейл -> только в экранный rect (полосы сверху/снизу — просто clear).
 //
-// Особенности ради Mali-G57 (1 шейдерный кластер, fill-rate bound):
-// - нет выборок текстуры в шейдере мира: detail процедурный (хеш + value noise);
-// - нет sin/pow в хот-пути зерна: SFU на Valhall вчетверо медленнее FMA;
-// - шейдеры компилируются один раз при создании контекста, адреса
-//   uniform'ов кэшированы.
+// Почему так, а не «нарисовать мир в нативном разрешении»: тяжёлая часть
+// шейдится на 1/1.56 площади, а дешёвый апскейл — на rect. Как только мир
+// станет тяжелее (карта света, bloom), выигрыш вырастет.
+//
+// Ради Mali-G57: нет выборок текстуры в шейдере мира (detail процедурный),
+// нет sin/pow в зерне (SFU вчетверо медленнее FMA), шейдеры компилируются
+// один раз, адреса uniform'ов кэшированы.
 
 #include <jni.h>
 #include <android/native_window.h>
@@ -28,10 +30,7 @@
 #define EGL_OPENGL_ES3_BIT_KHR 0x00000040
 #endif
 
-// Мир рисуется в пониженном разрешении; 0.8 = компромисс из docs/RENDER_PIPELINE.md
-static const float kRenderScale = 0.8f;
-
-// ---------------- C-API из engine-core (Rust) ----------------
+static const float kRenderScale = 0.8f; // см. docs/RENDER_PIPELINE.md
 extern "C" {
     const char* engine_version();
     unsigned long engine_max_cells();
@@ -55,7 +54,6 @@ void main() {
 }
 )SHADER";
 
-// Шейдер мира: Паттерн 1 выборка (materialId) + ALU-детали без текстур
 static const char* kWorldFragmentShader = R"SHADER(
 #version 300 es
 precision mediump float;
@@ -70,23 +68,23 @@ uniform float uTime;
 uniform float uDebug;
 
 vec3 palette(uint m) {
-    if (m == 1u)  return vec3(0.83, 0.68, 0.28); // sand
-    if (m == 2u)  return vec3(0.16, 0.42, 0.82); // water
-    if (m == 3u)  return vec3(1.00, 0.36, 0.08); // lava
-    if (m == 4u)  return vec3(1.00, 0.74, 0.22); // fire
-    if (m == 5u)  return vec3(0.80, 0.86, 0.92); // steam
-    if (m == 6u)  return vec3(0.34, 0.34, 0.38); // smoke
-    if (m == 7u)  return vec3(0.55, 0.92, 0.24); // acid
-    if (m == 8u)  return vec3(0.62, 0.64, 0.68); // metal
-    if (m == 9u)  return vec3(0.46, 0.44, 0.41); // stone
-    if (m == 10u) return vec3(0.46, 0.31, 0.17); // wood
-    if (m == 11u) return vec3(0.72, 0.89, 0.96); // ice
-    if (m == 12u) return vec3(0.36, 0.29, 0.21); // oil
-    if (m == 13u) return vec3(0.26, 0.27, 0.30); // wall
+    if (m == 1u)  return vec3(0.83, 0.68, 0.28);
+    if (m == 2u)  return vec3(0.16, 0.42, 0.82);
+    if (m == 3u)  return vec3(1.00, 0.36, 0.08);
+    if (m == 4u)  return vec3(1.00, 0.74, 0.22);
+    if (m == 5u)  return vec3(0.80, 0.86, 0.92);
+    if (m == 6u)  return vec3(0.34, 0.34, 0.38);
+    if (m == 7u)  return vec3(0.55, 0.92, 0.24);
+    if (m == 8u)  return vec3(0.62, 0.64, 0.68);
+    if (m == 9u)  return vec3(0.46, 0.44, 0.41);
+    if (m == 10u) return vec3(0.46, 0.31, 0.17);
+    if (m == 11u) return vec3(0.72, 0.89, 0.96);
+    if (m == 12u) return vec3(0.36, 0.29, 0.21);
+    if (m == 13u) return vec3(0.26, 0.27, 0.30);
     return vec3(0.07, 0.09, 0.11);
 }
 
-// Плотности должны совпадать с engine-core/src/sim/motion.rs
+// Должно совпадать с engine-core/src/sim/motion.rs
 float density(uint m) {
     if (m == 1u)  return 1.6;
     if (m == 2u)  return 1.0;
@@ -104,20 +102,18 @@ float density(uint m) {
     return 0.0;
 }
 
-// Крупность деталей: у разных материалов своя, чтобы песок не выглядел как камень
 float detailScale(uint m) {
-    if (m == 1u)  return 1.10; // sand
-    if (m == 9u)  return 0.55; // stone
-    if (m == 10u) return 0.35; // wood — волокна
-    if (m == 11u) return 0.80; // ice — грани
-    if (m == 8u)  return 1.30; // metal — мелкое зерно
+    if (m == 1u)  return 1.10;
+    if (m == 9u)  return 0.55;
+    if (m == 10u) return 0.35;
+    if (m == 11u) return 0.80;
+    if (m == 8u)  return 1.30;
     return 0.70;
 }
 
 bool isLiquid(uint m) { return m == 2u || m == 3u || m == 7u || m == 12u; }
 bool isEmissive(uint m) { return m == 3u || m == 4u; }
 
-// Без sin и без текстур — только ALU
 float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
     p += dot(p, p + 45.32);
@@ -138,10 +134,8 @@ float valueNoise(vec2 p) {
 void main() {
     ivec2 texel = clamp(ivec2(vUV * uGrid), ivec2(0), ivec2(uGrid) - 1);
     uint m = texelFetch(uId, texel, 0).r;
-
     vec3 col = palette(m);
 
-    // Нормаль из градиента плотности
     float dC = density(m);
     float dR = dC;
     float dD = dC;
@@ -151,31 +145,26 @@ void main() {
     if (texel.y + 1 < int(uGrid.y)) {
         dD = density(texelFetch(uId, texel + ivec2(0, 1), 0).r);
     }
-    vec2 grad = vec2(dR - dC, dD - dC);
-    vec3 n = normalize(vec3(-grad * 2.5, 1.0));
+    vec3 n = normalize(vec3(-vec2(dR - dC, dD - dC) * 2.5, 1.0));
     float ndl = max(dot(n, normalize(vec3(-0.45, -0.60, 0.66))), 0.0);
     col *= 0.55 + 0.55 * ndl;
 
-    // Процедурный detail (замена detail-атласа на этом этапе)
     float sc = detailScale(m);
     vec2 cell = vec2(texel);
     float n1 = valueNoise(cell * 0.30 * sc);
     float n2 = valueNoise(cell * 1.60 * sc);
     col *= 0.88 + 0.18 * n1 + 0.07 * n2;
 
-    // Жидкости: блик и кромка
     float liquid = isLiquid(m) ? 1.0 : 0.0;
     col += liquid * 0.30 * pow(ndl, 6.0);
     col += liquid * 0.16 * (1.0 - clamp(n.z, 0.0, 1.0));
 
-    // Лава/огонь светятся (uTime — единственный источник анимации)
     if (isEmissive(m)) {
         float pulse = 0.88 + 0.12 * n2;
         col *= pulse * 1.30;
         col += vec3(0.30, 0.10, 0.0);
     }
 
-    // Кромка материала
     ivec2 below = texel + ivec2(0, 1);
     if (below.y < int(uGrid.y)) {
         if (texelFetch(uId, below, 0).r != m) col += vec3(0.08);
@@ -194,7 +183,6 @@ void main() {
 }
 )SHADER";
 
-// Апскейл: 5 выборок + ограничение ореолов по локальному min/max
 static const char* kUpscaleFragmentShader = R"SHADER(
 #version 300 es
 precision mediump float;
@@ -217,7 +205,6 @@ void main() {
     vec3 mx = max(max(max(l, r), max(d, u)), c);
     vec3 amp = clamp(min(mn, vec3(1.0) - mx) / max(mx, vec3(1e-4)), 0.0, 1.0);
     vec3 k = amp * uSharp * 0.12;
-
     vec3 sharpened = c + k * (4.0 * c - l - r - d - u);
     fragColor = vec4(clamp(sharpened, mn - 0.02, mx + 0.02), 1.0);
 }
@@ -243,7 +230,6 @@ struct Renderer {
     GLint uGridLoc = -1;
     GLint uTimeLoc = -1;
     GLint uDebugLoc = -1;
-
     GLint uSrcLoc = -1;
     GLint uSrcTexelLoc = -1;
     GLint uSharpLoc = -1;
@@ -289,7 +275,6 @@ static GLuint buildProgram(const char* fragmentSrc) {
     if (vs == 0 || fs == 0) {
         return 0;
     }
-
     GLuint p = glCreateProgram();
     glAttachShader(p, vs);
     glAttachShader(p, fs);
@@ -334,9 +319,9 @@ static bool ensureTargets(int w, int h) {
     glGenFramebuffers(1, &g_r.fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, g_r.fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_r.texWorld, 0);
-
     const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
     if (status != GL_FRAMEBUFFER_COMPLETE) {
         LOGE("FBO incomplete: 0x%x", status);
         return false;
@@ -344,7 +329,7 @@ static bool ensureTargets(int w, int h) {
 
     g_r.fboW = w;
     g_r.fboH = h;
-    LOGI("render targets: %dx%d (render_scale=%.2f)", w, h, kRenderScale);
+    LOGI("world target: %dx%d (render_scale=%.2f)", w, h, kRenderScale);
     return true;
 }
 
@@ -366,9 +351,7 @@ static bool initEgl(ANativeWindow* window, int gridW, int gridH) {
     const EGLint cfgAttribs[] = {
         EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
-        EGL_RED_SIZE, 8,
-        EGL_GREEN_SIZE, 8,
-        EGL_BLUE_SIZE, 8,
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
         EGL_NONE
     };
 
@@ -428,7 +411,6 @@ static bool initEgl(ANativeWindow* window, int gridW, int gridH) {
 
     glGenVertexArrays(1, &g_r.vao);
     glBindVertexArray(g_r.vao);
-
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
@@ -453,8 +435,20 @@ static void drawFrame(ANativeWindow* window) {
         return;
     }
 
-    const int fboW = (surfW * 4 / 5 > 0) ? (surfW * 4 / 5) : surfW; // 0.8
-    const int fboH = (surfH * 4 / 5 > 0) ? (surfH * 4 / 5) : surfH;
+    // --- Экранный rect сетки (те же пропорции, что в EngineView.toGridCoords) ---
+    int rectW = surfW;
+    int rectH = static_cast<int>(static_cast<long long>(surfW) * g_r.gridH / g_r.gridW);
+    if (rectH > surfH) {
+        rectH = surfH;
+        rectW = static_cast<int>(static_cast<long long>(surfH) * g_r.gridW / g_r.gridH);
+    }
+    const int rectX = (surfW - rectW) / 2;
+    const int rectY = (surfH - rectH) / 2;
+
+    const int fboW = (static_cast<int>(rectW * kRenderScale) > 0)
+                         ? static_cast<int>(rectW * kRenderScale) : rectW;
+    const int fboH = (static_cast<int>(rectH * kRenderScale) > 0)
+                         ? static_cast<int>(rectH * kRenderScale) : rectH;
     if (!ensureTargets(fboW, fboH)) {
         return;
     }
@@ -465,17 +459,7 @@ static void drawFrame(ANativeWindow* window) {
     }
     const unsigned char* cells = engine_grid_ptr(g_engine);
 
-    // Letterbox внутри FBO — пропорции те же, что в EngineView.toGridCoords()
-    int rectW = fboW;
-    int rectH = static_cast<int>(static_cast<long long>(fboW) * g_r.gridH / g_r.gridW);
-    if (rectH > fboH) {
-        rectH = fboH;
-        rectW = static_cast<int>(static_cast<long long>(fboH) * g_r.gridW / g_r.gridH);
-    }
-    const int rectX = (fboW - rectW) / 2;
-    const int rectY = (fboH - rectH) / 2;
-
-    // --- Проход 1: мир в пониженном разрешении ---
+    // --- проход 1: мир в FBO (сетка ложится на FBO один к одному) ---
     glBindFramebuffer(GL_FRAMEBUFFER, g_r.fbo);
     glViewport(0, 0, fboW, fboH);
     glClearColor(0.04f, 0.05f, 0.07f, 1.0f);
@@ -492,47 +476,37 @@ static void drawFrame(ANativeWindow* window) {
 
     g_r.time += 1.0f / 60.0f;
 
-    glViewport(rectX, rectY, rectW, rectH);
     glUseProgram(g_r.programWorld);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, g_r.texIds);
-    if (g_r.uIdLoc >= 0) {
-        glUniform1i(g_r.uIdLoc, 0);
-    }
+    if (g_r.uIdLoc >= 0) glUniform1i(g_r.uIdLoc, 0);
     if (g_r.uGridLoc >= 0) {
         glUniform2f(g_r.uGridLoc,
                     static_cast<GLfloat>(g_r.gridW),
                     static_cast<GLfloat>(g_r.gridH));
     }
-    if (g_r.uTimeLoc >= 0) {
-        glUniform1f(g_r.uTimeLoc, g_r.time);
-    }
-    if (g_r.uDebugLoc >= 0) {
-        glUniform1f(g_r.uDebugLoc, g_r.debug ? 1.0f : 0.0f);
-    }
+    if (g_r.uTimeLoc >= 0) glUniform1f(g_r.uTimeLoc, g_r.time);
+    if (g_r.uDebugLoc >= 0) glUniform1f(g_r.uDebugLoc, g_r.debug ? 1.0f : 0.0f);
     glBindVertexArray(g_r.vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
-    // --- Проход 2: апскейл на экран ---
+    // --- проход 2: апскейл только в rect ---
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, surfW, surfH);
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClearColor(0.04f, 0.05f, 0.07f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
+    glViewport(rectX, rectY, rectW, rectH);
     glUseProgram(g_r.programUpscale);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, g_r.texWorld);
-    if (g_r.uSrcLoc >= 0) {
-        glUniform1i(g_r.uSrcLoc, 0);
-    }
+    if (g_r.uSrcLoc >= 0) glUniform1i(g_r.uSrcLoc, 0);
     if (g_r.uSrcTexelLoc >= 0) {
         glUniform2f(g_r.uSrcTexelLoc,
                     1.0f / static_cast<GLfloat>(fboW),
                     1.0f / static_cast<GLfloat>(fboH));
     }
-    if (g_r.uSharpLoc >= 0) {
-        glUniform1f(g_r.uSharpLoc, 0.65f);
-    }
+    if (g_r.uSharpLoc >= 0) glUniform1f(g_r.uSharpLoc, 0.65f);
     glBindVertexArray(g_r.vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
@@ -544,9 +518,9 @@ static void drawFrame(ANativeWindow* window) {
         g_r.frameAccumMs += ms;
         g_r.frameCount++;
         if (g_r.frameCount % 60 == 0) {
-            LOGI("[debug] frame avg %.2f ms over %d frames (world %dx%d, screen %dx%d, grid %dx%d)",
+            LOGI("[debug] frame avg %.2f ms over %d frames (world %dx%d, rect %dx%d, screen %dx%d)",
                  g_r.frameAccumMs / g_r.frameCount, g_r.frameCount,
-                 fboW, fboH, surfW, surfH, g_r.gridW, g_r.gridH);
+                 fboW, fboH, rectW, rectH, surfW, surfH);
             g_r.frameCount = 0;
             g_r.frameAccumMs = 0.0;
         }
@@ -560,30 +534,12 @@ static void shutdownEgl() {
 
     eglMakeCurrent(g_r.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 
-    if (g_r.texIds != 0) {
-        glDeleteTextures(1, &g_r.texIds);
-        g_r.texIds = 0;
-    }
-    if (g_r.texWorld != 0) {
-        glDeleteTextures(1, &g_r.texWorld);
-        g_r.texWorld = 0;
-    }
-    if (g_r.fbo != 0) {
-        glDeleteFramebuffers(1, &g_r.fbo);
-        g_r.fbo = 0;
-    }
-    if (g_r.vao != 0) {
-        glDeleteVertexArrays(1, &g_r.vao);
-        g_r.vao = 0;
-    }
-    if (g_r.programWorld != 0) {
-        glDeleteProgram(g_r.programWorld);
-        g_r.programWorld = 0;
-    }
-    if (g_r.programUpscale != 0) {
-        glDeleteProgram(g_r.programUpscale);
-        g_r.programUpscale = 0;
-    }
+    if (g_r.texIds != 0) { glDeleteTextures(1, &g_r.texIds); g_r.texIds = 0; }
+    if (g_r.texWorld != 0) { glDeleteTextures(1, &g_r.texWorld); g_r.texWorld = 0; }
+    if (g_r.fbo != 0) { glDeleteFramebuffers(1, &g_r.fbo); g_r.fbo = 0; }
+    if (g_r.vao != 0) { glDeleteVertexArrays(1, &g_r.vao); g_r.vao = 0; }
+    if (g_r.programWorld != 0) { glDeleteProgram(g_r.programWorld); g_r.programWorld = 0; }
+    if (g_r.programUpscale != 0) { glDeleteProgram(g_r.programUpscale); g_r.programUpscale = 0; }
     if (g_r.surface != EGL_NO_SURFACE) {
         eglDestroySurface(g_r.display, g_r.surface);
         g_r.surface = EGL_NO_SURFACE;
@@ -652,7 +608,6 @@ Java_dev_sandbox_EngineView_nativeRender(JNIEnv* /* env */, jobject /* this */) 
 extern "C" JNIEXPORT void JNICALL
 Java_dev_sandbox_EngineView_nativeSetDebug(
     JNIEnv* /* env */, jobject /* this */, jboolean enabled) {
-
     g_r.debug = (enabled == JNI_TRUE);
     LOGI("debug mode: %s", g_r.debug ? "on" : "off");
 }
@@ -660,7 +615,6 @@ Java_dev_sandbox_EngineView_nativeSetDebug(
 extern "C" JNIEXPORT void JNICALL
 Java_dev_sandbox_EngineView_nativeInput(
     JNIEnv* /* env */, jobject /* this */, jfloat x, jfloat y, jbyte mat, jbyte action) {
-
     if (g_engine != nullptr) {
         engine_input(g_engine, x, y,
                      static_cast<unsigned char>(mat),
