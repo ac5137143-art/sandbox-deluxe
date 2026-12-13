@@ -15,8 +15,8 @@ android {
         applicationId = "dev.sandbox"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.3.1"
 
         ndk {
             // Unisoc T612 — ARMv8.2-A: только 64-бит
@@ -63,6 +63,8 @@ android {
             "/META-INF/{AL2.0,LGPL2.1}",
             "/META-INF/LICENSE*",
         )
+        // .so не перепаковываем без нужды
+        jniLibs.useLegacyPackaging = false
     }
 
     if (!skipNative) {
