@@ -3,8 +3,8 @@
 // Симуляция живёт в Rust (engine-core), рендер — здесь: у C++ есть EGL/GLES
 // из NDK, а писать EGL-обвязку в Rust без крейтов — сотни строк unsafe FFI.
 //
-// Пайплайн M2a: один fullscreen-треугольник, текстура GL_R8UI с materialId,
-// палитра материалов. Текстуры/свет/bloom/ACES — следующий шаг (M2b).
+// M2a: один fullscreen-треугольник, текстура GL_R8UI (materialId), палитра.
+// M2b: detail-атлас, свет 1/4 res, bloom, ACES (шейдеры engine-core/shaders).
 
 #include <jni.h>
 #include <android/native_window.h>
@@ -23,7 +23,7 @@
 #define EGL_OPENGL_ES3_BIT_KHR 0x00000040
 #endif
 
-// ---- C-API из engine-core (Rust) ----
+// ---------------- C-API из engine-core (Rust) ----------------
 extern "C" {
     const char* engine_version();
     unsigned long engine_max_cells();
@@ -82,7 +82,7 @@ void main() {
 
     vec3 col = palette(m);
 
-    // лёгкая подсветка верхней кромки материала (без света и нормалей)
+    // подсветка верхней кромки материала — без света и нормалей (M2b)
     ivec2 below = texel + ivec2(0, 1);
     if (below.y < int(uGrid.y)) {
         uint mb = texelFetch(uId, below, 0).r;
@@ -115,8 +115,6 @@ static Renderer g_r;
 static void* g_engine = nullptr;
 static ANativeWindow* g_window = nullptr;
 
-static void* g_engine_placeholder = nullptr; // подавление warning'ов сборки
-
 static GLuint compileShader(GLenum type, const char* src) {
     GLuint sh = glCreateShader(type);
     if (sh == 0) {
@@ -125,6 +123,7 @@ static GLuint compileShader(GLenum type, const char* src) {
     }
     glShaderSource(sh, 1, &src, nullptr);
     glCompileShader(sh);
+
     GLint ok = 0;
     glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
     if (!ok) {
@@ -143,6 +142,7 @@ static GLuint buildProgram() {
     if (vs == 0 || fs == 0) {
         return 0;
     }
+
     GLuint p = glCreateProgram();
     glAttachShader(p, vs);
     glAttachShader(p, fs);
@@ -187,7 +187,8 @@ static bool initEgl(ANativeWindow* window, int gridW, int gridH) {
     };
 
     EGLint numConfigs = 0;
-    if (eglChooseConfig(g_r.display, cfgAttribs, &g_r.config, 1, &numConfigs) != EGL_TRUE || numConfigs < 1) {
+    if (eglChooseConfig(g_r.display, cfgAttribs, &g_r.config, 1, &numConfigs) != EGL_TRUE
+        || numConfigs < 1) {
         LOGE("eglChooseConfig failed: 0x%x", eglGetError());
         return false;
     }
@@ -211,10 +212,10 @@ static bool initEgl(ANativeWindow* window, int gridW, int gridH) {
     }
 
     const GLubyte* version = glGetString(GL_VERSION);
-    const GLubyte* renderer = glGetString(GL_RENDERER);
+    const GLubyte* glRenderer = glGetString(GL_RENDERER);
     LOGI("GL_VERSION=%s GL_RENDERER=%s",
          version ? reinterpret_cast<const char*>(version) : "?",
-         renderer ? reinterpret_cast<const char*>(renderer) : "?");
+         glRenderer ? reinterpret_cast<const char*>(glRenderer) : "?");
 
     g_r.program = buildProgram();
     if (g_r.program == 0) {
@@ -239,6 +240,10 @@ static bool initEgl(ANativeWindow* window, int gridW, int gridH) {
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
 
+    glClearColor(0.05f, 0.06f, 0.08f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    eglSwapBuffers(g_r.display, g_r.surface);
+
     g_r.gridW = gridW;
     g_r.gridH = gridH;
     g_r.ready = true;
@@ -257,15 +262,15 @@ static void drawFrame(ANativeWindow* window) {
         return;
     }
 
-    // Вписываем сетку по ширине с сохранением пропорций
+    // Вписываем сетку по ширине, сохраняя пропорции (та же формула в EngineView)
     int rectW = surfW;
     int rectH = static_cast<int>(static_cast<long long>(surfW) * g_r.gridH / g_r.gridW);
     if (rectH > surfH) {
         rectH = surfH;
         rectW = static_cast<int>(static_cast<long long>(surfH) * g_r.gridW / g_r.gridH);
     }
-    int rectX = (surfW - rectW) / 2;
-    int rectY = (surfH - rectH) / 2;
+    const int rectX = (surfW - rectW) / 2;
+    const int rectY = (surfH - rectH) / 2;
 
     unsigned int gw = 0, gh = 0;
     if (engine_grid_dims(g_engine, &gw, &gh) != 0 || gw == 0 || gh == 0) {
@@ -274,10 +279,11 @@ static void drawFrame(ANativeWindow* window) {
     const unsigned char* cells = engine_grid_ptr(g_engine);
 
     glViewport(0, 0, surfW, surfH);
-    glClearColor(0.05f, 0.06f, 0.08f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    if (cells != nullptr && static_cast<int>(gw) == g_r.gridW && static_cast<int>(gh) == g_r.gridH) {
+    if (cells != nullptr
+        && static_cast<int>(gw) == g_r.gridW
+        && static_cast<int>(gh) == g_r.gridH) {
         glBindTexture(GL_TEXTURE_2D, g_r.texture);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0,
                         static_cast<GLsizei>(gw), static_cast<GLsizei>(gh),
@@ -292,7 +298,9 @@ static void drawFrame(ANativeWindow* window) {
         glUniform1i(g_r.uIdLoc, 0);
     }
     if (g_r.uGridLoc >= 0) {
-        glUniform2f(g_r.uGridLoc, static_cast<GLfloat>(g_r.gridW), static_cast<GLfloat>(g_r.gridH));
+        glUniform2f(g_r.uGridLoc,
+                    static_cast<GLfloat>(g_r.gridW),
+                    static_cast<GLfloat>(g_r.gridH));
     }
     glBindVertexArray(g_r.vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -304,6 +312,7 @@ static void shutdownEgl() {
     if (g_r.display == EGL_NO_DISPLAY) {
         return;
     }
+
     eglMakeCurrent(g_r.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 
     if (g_r.texture != 0) {
@@ -334,9 +343,6 @@ static void shutdownEgl() {
 // ---------------- JNI ----------------
 
 extern "C" JNIEXPORT jlong JNICALL
-typedef_jlong_placeholder(); // (не используется, оставлено для читаемости разделов)
-
-extern "C" JNIEXPORT jlong JNICALL
 Java_dev_sandbox_EngineView_nativeCreate(
     JNIEnv* env, jobject /* this */, jobject surface, jint width, jint height) {
 
@@ -356,7 +362,8 @@ Java_dev_sandbox_EngineView_nativeCreate(
         return 0;
     }
 
-    g_engine = engine_create(static_cast<unsigned long>(width), static_cast<unsigned long>(height));
+    g_engine = engine_create(static_cast<unsigned long>(width),
+                             static_cast<unsigned long>(height));
     if (g_engine == nullptr) {
         LOGE("engine_create(%d, %d) вернул null", width, height);
         return 0;
@@ -366,7 +373,6 @@ Java_dev_sandbox_EngineView_nativeCreate(
 
     if (!initEgl(g_window, width, height)) {
         LOGE("EGL/GLES3 не поднялся — экран останется пустым");
-        return reinterpret_cast<jlong>(g_engine);
     }
 
     return reinterpret_cast<jlong>(g_engine);
@@ -435,5 +441,4 @@ Java_dev_sandbox_EngineView_nativeDestroy(JNIEnv* /* env */, jobject /* this */)
         ANativeWindow_release(g_window);
         g_window = nullptr;
     }
-    g_engine_placeholder = nullptr;
 }
