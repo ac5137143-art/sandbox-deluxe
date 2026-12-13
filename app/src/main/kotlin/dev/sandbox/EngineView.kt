@@ -14,7 +14,8 @@ import java.util.Locale
 /**
  * EngineView: SurfaceView с vsync-циклом через Choreographer.
  *
- * В движок передаётся размер СЕТКИ СИМУЛЯЦИИ (tier), а не пиксели экрана.
+ * Сетка симуляции подбирается под пропорции области просмотра (а не пиксели
+ * экрана): иначе мир рисовался узкой полосой по центру.
  * Касания мапятся в клетки по той же letterbox-формуле, что и рендер.
  */
 class EngineView @JvmOverloads constructor(
@@ -27,6 +28,10 @@ class EngineView @JvmOverloads constructor(
     private var isRunning: Boolean = false
     private var frameCount: Int = 0
     private var lastStatsLine: String = ""
+
+    /** Фактические размеры сетки симуляции (подбираются под пропорции вью). */
+    private var gridW: Int = FALLBACK_GRID_W
+    private var gridH: Int = FALLBACK_GRID_H
 
     init {
         holder.addCallback(this)
@@ -57,12 +62,26 @@ class EngineView @JvmOverloads constructor(
             return
         }
 
-        engineHandle = nativeCreate(holder.surface, GRID_W, GRID_H)
+        // Пропорции области просмотра -> размеры сетки в движке
+        val vw = if (width > 0) width else FALLBACK_GRID_W
+        val vh = if (height > 0) height else FALLBACK_GRID_H
+        val aspect = vw.toFloat() / vh.toFloat()
+        val packed = nativeSuggestGrid(aspect, TARGET_CELLS)
+        if (packed != 0L) {
+            gridW = (packed ushr 32).toInt()
+            gridH = (packed and 0xFFFFFFFFL).toInt()
+        }
+        if (gridW < 32 || gridH < 32) {
+            gridW = FALLBACK_GRID_W
+            gridH = FALLBACK_GRID_H
+        }
+
+        engineHandle = nativeCreate(holder.surface, gridW, gridH)
 
         if (engineHandle == 0L) {
             Log.e(
                 TAG,
-                "engine_create вернул null для сетки ${GRID_W}x${GRID_H} " +
+                "engine_create вернул null для сетки ${gridW}x${gridH} " +
                     "(MAX_CELLS=${nativeMaxCells()})"
             )
             return
@@ -70,15 +89,16 @@ class EngineView @JvmOverloads constructor(
 
         Log.i(
             TAG,
-            "engine-core ${nativeVersion()} created: grid=${GRID_W}x${GRID_H} " +
-                "surface=${width}x${height} abis=${Build.SUPPORTED_ABIS.joinToString()}"
+            "engine-core ${nativeVersion()} created: grid=${gridW}x${gridH} " +
+                "view=${vw}x${vh} surface=${width}x${height} " +
+                "abis=${Build.SUPPORTED_ABIS.joinToString()}"
         )
         isRunning = true
         Choreographer.getInstance().postFrameCallback(this)
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        // Ресайз поверхности обрабатывается в рендере (вьюпорт пересчитывается каждый кадр)
+        // Ресайз обрабатывается в рендере (вьюпорт пересчитывается каждый кадр)
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -101,8 +121,8 @@ class EngineView @JvmOverloads constructor(
             val s = nativeStats()
             lastStatsLine = String.format(
                 Locale.US,
-                "sim %.2f ms  render %.2f ms  frame %.2f ms  tier %d",
-                s[0], s[1], s[2], s[3].toInt()
+                "grid %dx%d  sim %.2f ms  render %.2f ms  frame %.2f ms  tier %d",
+                gridW, gridH, s[0], s[1], s[2], s[3].toInt()
             )
             if (debugMode) {
                 Log.d(TAG, lastStatsLine)
@@ -128,8 +148,8 @@ class EngineView @JvmOverloads constructor(
     }
 
     /**
-     * Пиксели экрана -> координаты клетки.
-     * Та же letterbox-формула, что в EngineBridge.cpp.
+     * Пиксели вью -> координаты клетки.
+     * Та же letterbox-формула, что в EngineBridge.cpp, только в пикселях вью.
      */
     private fun toGridCoords(sx: Float, sy: Float): Pair<Float, Float> {
         val vw = width.toFloat()
@@ -137,22 +157,23 @@ class EngineView @JvmOverloads constructor(
         if (vw <= 0f || vh <= 0f) return 0f to 0f
 
         var rw = vw
-        var rh = vw * GRID_H / GRID_W
+        var rh = vw * gridH / gridW
         if (rh > vh) {
             rh = vh
-            rw = vh * GRID_W / GRID_H
+            rw = vh * gridW / gridH
         }
         val left = (vw - rw) / 2f
         val top = (vh - rh) / 2f
 
-        val gx = ((sx - left) / rw * GRID_W).coerceIn(0f, (GRID_W - 1).toFloat())
-        val gy = ((sy - top) / rh * GRID_H).coerceIn(0f, (GRID_H - 1).toFloat())
+        val gx = ((sx - left) / rw * gridW).coerceIn(0f, (gridW - 1).toFloat())
+        val gy = ((sy - top) / rh * gridH).coerceIn(0f, (gridH - 1).toFloat())
         return gx to gy
     }
 
     /** Текущий материал (устанавливается из UI). */
     var currentMaterial: Byte = 1 // Sand
 
+    private external fun nativeSuggestGrid(aspect: Float, targetCells: Int): Long
     private external fun nativeCreate(surface: Surface, width: Int, height: Int): Long
     private external fun nativeStep()
     private external fun nativeRender()
@@ -171,9 +192,11 @@ class EngineView @JvmOverloads constructor(
         private const val ACTION_MOVE: Byte = 1
         private const val ACTION_UP: Byte = 2
 
-        /** Balanced tier: 480×270 = 129.6k клеток (см. World::Tier). */
-        private const val GRID_W = 480
-        private const val GRID_H = 270
+        /** Целевое число клеток симуляции (Balanced). */
+        private const val TARGET_CELLS = 130_000
+
+        private const val FALLBACK_GRID_W = 480
+        private const val FALLBACK_GRID_H = 270
 
         /** Причина, если нативные библиотеки не загрузились. */
         var nativeLoadError: String? = null
