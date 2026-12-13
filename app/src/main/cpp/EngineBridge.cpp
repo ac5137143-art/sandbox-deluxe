@@ -1,16 +1,11 @@
 // EngineBridge.cpp — JNI glue + EGL/GLES3 рендер.
 //
-// Конвейер (две ступени):
-//   1) мир  -> FBO ровно размера rect*render_scale;
-//   2) апскейл -> только в экранный rect (полосы сверху/снизу — просто clear).
+// Конвейер: мир -> FBO (render_scale) -> апскейл в экранный rect.
 //
-// Почему так, а не «нарисовать мир в нативном разрешении»: тяжёлая часть
-// шейдится на 1/1.56 площади, а дешёвый апскейл — на rect. Как только мир
-// станет тяжелее (карта света, bloom), выигрыш вырастет.
-//
-// Ради Mali-G57: нет выборок текстуры в шейдере мира (detail процедурный),
-// нет sin/pow в зерне (SFU вчетверо медленнее FMA), шейдеры компилируются
-// один раз, адреса uniform'ов кэшированы.
+// ИСТОРИЯ БАГА: шейдеры были записаны raw-строкой с переводом строки сразу
+// после R"SHADER(, поэтому "#version" оказывался на второй строке, и
+// компилятор Mali падал с P0005. Теперь строка начинается сразу с "#version",
+// а compileShader() на всякий случай срезает ведущие пробелы и BOM.
 
 #include <jni.h>
 #include <android/native_window.h>
@@ -30,7 +25,8 @@
 #define EGL_OPENGL_ES3_BIT_KHR 0x00000040
 #endif
 
-static const float kRenderScale = 0.8f; // см. docs/RENDER_PIPELINE.md
+static const float kRenderScale = 0.8f;
+
 extern "C" {
     const char* engine_version();
     unsigned long engine_max_cells();
@@ -39,13 +35,15 @@ extern "C" {
     void engine_step(void* handle);
     void engine_input(void* handle, float x, float y, unsigned char mat, unsigned char action);
     int engine_stats(void* handle, float* sim_ms, float* render_ms, float* frame_ms, unsigned char* tier);
+    void engine_report_render_ms(void* handle, float render_ms, float frame_ms);
+    unsigned int engine_active_cells(void* handle);
     void engine_seed_demo(void* handle);
     const unsigned char* engine_grid_ptr(void* handle);
     int engine_grid_dims(void* handle, unsigned int* w, unsigned int* h);
 }
 
-static const char* kVertexShader = R"SHADER(
-#version 300 es
+// ВНИМАНИЕ: "#version" должен быть в самом начале строки.
+static const char* kVertexShader = R"SHADER(#version 300 es
 out vec2 vUV;
 void main() {
     vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
@@ -54,8 +52,7 @@ void main() {
 }
 )SHADER";
 
-static const char* kWorldFragmentShader = R"SHADER(
-#version 300 es
+static const char* kWorldFragmentShader = R"SHADER(#version 300 es
 precision mediump float;
 precision highp usampler2D;
 
@@ -84,7 +81,6 @@ vec3 palette(uint m) {
     return vec3(0.07, 0.09, 0.11);
 }
 
-// Должно совпадать с engine-core/src/sim/motion.rs
 float density(uint m) {
     if (m == 1u)  return 1.6;
     if (m == 2u)  return 1.0;
@@ -183,8 +179,7 @@ void main() {
 }
 )SHADER";
 
-static const char* kUpscaleFragmentShader = R"SHADER(
-#version 300 es
+static const char* kUpscaleFragmentShader = R"SHADER(#version 300 es
 precision mediump float;
 
 in vec2 vUV;
@@ -239,6 +234,7 @@ struct Renderer {
     bool ready = false;
 
     bool debug = false;
+    bool firstFrameLogged = false;
     float time = 0.0f;
     int frameCount = 0;
     double frameAccumMs = 0.0;
@@ -248,13 +244,31 @@ static Renderer g_r;
 static void* g_engine = nullptr;
 static ANativeWindow* g_window = nullptr;
 
+/// Срезает ведущие пробелы/переводы строк и UTF-8 BOM:
+/// "#version" обязан быть в первой строке, иначе Mali ругается P0005.
+static const char* sanitizeShaderSource(const char* src) {
+    if (src == nullptr) {
+        return src;
+    }
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(src);
+    if (p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) {
+        p += 3;
+    }
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') {
+        ++p;
+    }
+    return reinterpret_cast<const char*>(p);
+}
+
 static GLuint compileShader(GLenum type, const char* src) {
     GLuint sh = glCreateShader(type);
     if (sh == 0) {
         LOGE("glCreateShader failed");
         return 0;
     }
-    glShaderSource(sh, 1, &src, nullptr);
+
+    const char* safe = sanitizeShaderSource(src);
+    glShaderSource(sh, 1, &safe, nullptr);
     glCompileShader(sh);
 
     GLint ok = 0;
@@ -262,19 +276,22 @@ static GLuint compileShader(GLenum type, const char* src) {
     if (!ok) {
         char log[1024] = {0};
         glGetShaderInfoLog(sh, sizeof(log) - 1, nullptr, log);
-        LOGE("shader compile error: %s", log);
+        LOGE("shader compile error (%s): %s",
+             type == GL_VERTEX_SHADER ? "vertex" : "fragment", log);
         glDeleteShader(sh);
         return 0;
     }
     return sh;
 }
 
-static GLuint buildProgram(const char* fragmentSrc) {
+static GLuint buildProgram(const char* fragmentSrc, const char* name) {
     GLuint vs = compileShader(GL_VERTEX_SHADER, kVertexShader);
     GLuint fs = compileShader(GL_FRAGMENT_SHADER, fragmentSrc);
     if (vs == 0 || fs == 0) {
+        LOGE("program '%s' не собран", name);
         return 0;
     }
+
     GLuint p = glCreateProgram();
     glAttachShader(p, vs);
     glAttachShader(p, fs);
@@ -287,7 +304,7 @@ static GLuint buildProgram(const char* fragmentSrc) {
     if (!ok) {
         char log[1024] = {0};
         glGetProgramInfoLog(p, sizeof(log) - 1, nullptr, log);
-        LOGE("program link error: %s", log);
+        LOGE("program '%s' link error: %s", name, log);
         glDeleteProgram(p);
         return 0;
     }
@@ -333,6 +350,35 @@ static bool ensureTargets(int w, int h) {
     return true;
 }
 
+static bool tryCreateContext(EGLint renderableType, EGLint clientVersion) {
+    const EGLint cfgAttribs[] = {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RENDERABLE_TYPE, renderableType,
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
+        EGL_NONE
+    };
+    const EGLint looseAttribs[] = {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RENDERABLE_TYPE, renderableType,
+        EGL_NONE
+    };
+
+    EGLint numConfigs = 0;
+    if (eglChooseConfig(g_r.display, cfgAttribs, &g_r.config, 1, &numConfigs) != EGL_TRUE
+        || numConfigs < 1) {
+        numConfigs = 0;
+        if (eglChooseConfig(g_r.display, looseAttribs, &g_r.config, 1, &numConfigs) != EGL_TRUE
+            || numConfigs < 1) {
+            return false;
+        }
+        LOGI("EGL config: без требований к размерам каналов");
+    }
+
+    const EGLint ctxAttribs[] = { EGL_CONTEXT_CLIENT_VERSION, clientVersion, EGL_NONE };
+    g_r.context = eglCreateContext(g_r.display, g_r.config, EGL_NO_CONTEXT, ctxAttribs);
+    return g_r.context != EGL_NO_CONTEXT;
+}
+
 static bool initEgl(ANativeWindow* window, int gridW, int gridH) {
     g_r.display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (g_r.display == EGL_NO_DISPLAY) {
@@ -348,25 +394,13 @@ static bool initEgl(ANativeWindow* window, int gridW, int gridH) {
     }
     LOGI("EGL %d.%d", major, minor);
 
-    const EGLint cfgAttribs[] = {
-        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
-        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
-        EGL_NONE
-    };
-
-    EGLint numConfigs = 0;
-    if (eglChooseConfig(g_r.display, cfgAttribs, &g_r.config, 1, &numConfigs) != EGL_TRUE
-        || numConfigs < 1) {
-        LOGE("eglChooseConfig failed: 0x%x", eglGetError());
-        return false;
-    }
-
-    const EGLint ctxAttribs[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
-    g_r.context = eglCreateContext(g_r.display, g_r.config, EGL_NO_CONTEXT, ctxAttribs);
-    if (g_r.context == EGL_NO_CONTEXT) {
-        LOGE("eglCreateContext failed: 0x%x", eglGetError());
-        return false;
+    // Сначала ES3, при неудаче — ES2
+    if (!tryCreateContext(EGL_OPENGL_ES3_BIT_KHR, 3)) {
+        LOGE("ES3-контекст не создался (0x%x), пробую ES2", eglGetError());
+        if (!tryCreateContext(0x00000004 /* EGL_OPENGL_ES2_BIT */, 2)) {
+            LOGE("eglCreateContext failed: 0x%x", eglGetError());
+            return false;
+        }
     }
 
     g_r.surface = eglCreateWindowSurface(g_r.display, g_r.config, window, nullptr);
@@ -382,12 +416,14 @@ static bool initEgl(ANativeWindow* window, int gridW, int gridH) {
 
     const GLubyte* version = glGetString(GL_VERSION);
     const GLubyte* glRenderer = glGetString(GL_RENDERER);
-    LOGI("GL_VERSION=%s GL_RENDERER=%s",
+    const GLubyte* vendor = glGetString(GL_VENDOR);
+    LOGI("GL_VERSION=%s GL_RENDERER=%s GL_VENDOR=%s",
          version ? reinterpret_cast<const char*>(version) : "?",
-         glRenderer ? reinterpret_cast<const char*>(glRenderer) : "?");
+         glRenderer ? reinterpret_cast<const char*>(glRenderer) : "?",
+         vendor ? reinterpret_cast<const char*>(vendor) : "?");
 
-    g_r.programWorld = buildProgram(kWorldFragmentShader);
-    g_r.programUpscale = buildProgram(kUpscaleFragmentShader);
+    g_r.programWorld = buildProgram(kWorldFragmentShader, "world");
+    g_r.programUpscale = buildProgram(kUpscaleFragmentShader, "upscale");
     if (g_r.programWorld == 0 || g_r.programUpscale == 0) {
         return false;
     }
@@ -408,6 +444,11 @@ static bool initEgl(ANativeWindow* window, int gridW, int gridH) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_R8UI, gridW, gridH, 0,
                  GL_RED_INTEGER, GL_UNSIGNED_BYTE, nullptr);
+
+    const GLenum texErr = glGetError();
+    if (texErr != GL_NO_ERROR) {
+        LOGE("ошибка при создании текстуры id: 0x%x", texErr);
+    }
 
     glGenVertexArrays(1, &g_r.vao);
     glBindVertexArray(g_r.vao);
@@ -435,7 +476,6 @@ static void drawFrame(ANativeWindow* window) {
         return;
     }
 
-    // --- Экранный rect сетки (те же пропорции, что в EngineView.toGridCoords) ---
     int rectW = surfW;
     int rectH = static_cast<int>(static_cast<long long>(surfW) * g_r.gridH / g_r.gridW);
     if (rectH > surfH) {
@@ -459,7 +499,6 @@ static void drawFrame(ANativeWindow* window) {
     }
     const unsigned char* cells = engine_grid_ptr(g_engine);
 
-    // --- проход 1: мир в FBO (сетка ложится на FBO один к одному) ---
     glBindFramebuffer(GL_FRAMEBUFFER, g_r.fbo);
     glViewport(0, 0, fboW, fboH);
     glClearColor(0.04f, 0.05f, 0.07f, 1.0f);
@@ -490,7 +529,6 @@ static void drawFrame(ANativeWindow* window) {
     glBindVertexArray(g_r.vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
-    // --- проход 2: апскейл только в rect ---
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, surfW, surfH);
     glClearColor(0.04f, 0.05f, 0.07f, 1.0f);
@@ -512,15 +550,30 @@ static void drawFrame(ANativeWindow* window) {
 
     eglSwapBuffers(g_r.display, g_r.surface);
 
+    const auto done = std::chrono::steady_clock::now();
+    const float renderMs =
+        static_cast<float>(std::chrono::duration<double, std::milli>(done - started).count());
+
+    // Отдаём честные тайминги в Rust (иначе панель отладки показывает нули)
+    float simMs = 0.0f, r = 0.0f, f = 0.0f;
+    unsigned char tier = 0;
+    if (engine_stats(g_engine, &simMs, &r, &f, &tier) == 0) {
+        engine_report_render_ms(g_engine, renderMs, renderMs + simMs);
+    }
+
+    if (!g_r.firstFrameLogged) {
+        g_r.firstFrameLogged = true;
+        const GLenum frameErr = glGetError();
+        LOGI("first frame presented: %.2f ms (world %dx%d, rect %dx%d, screen %dx%d), glError=0x%x",
+             renderMs, fboW, fboH, rectW, rectH, surfW, surfH, frameErr);
+    }
+
     if (g_r.debug) {
-        const auto done = std::chrono::steady_clock::now();
-        const double ms = std::chrono::duration<double, std::milli>(done - started).count();
-        g_r.frameAccumMs += ms;
+        g_r.frameAccumMs += renderMs;
         g_r.frameCount++;
         if (g_r.frameCount % 60 == 0) {
-            LOGI("[debug] frame avg %.2f ms over %d frames (world %dx%d, rect %dx%d, screen %dx%d)",
-                 g_r.frameAccumMs / g_r.frameCount, g_r.frameCount,
-                 fboW, fboH, rectW, rectH, surfW, surfH);
+            LOGI("[debug] render avg %.2f ms over %d frames (world %dx%d, rect %dx%d)",
+                 g_r.frameAccumMs / g_r.frameCount, g_r.frameCount, fboW, fboH, rectW, rectH);
             g_r.frameCount = 0;
             g_r.frameAccumMs = 0.0;
         }
@@ -553,6 +606,7 @@ static void shutdownEgl() {
     g_r.fboW = 0;
     g_r.fboH = 0;
     g_r.ready = false;
+    g_r.firstFrameLogged = false;
 }
 
 // ---------------- JNI ----------------
@@ -585,6 +639,8 @@ Java_dev_sandbox_EngineView_nativeCreate(
     }
 
     engine_seed_demo(g_engine);
+    LOGI("active cells after seed: %u (grid %dx%d)",
+         engine_active_cells(g_engine), width, height);
 
     if (!initEgl(g_window, width, height)) {
         LOGE("EGL/GLES3 не поднялся — экран останется пустым");
@@ -608,13 +664,19 @@ Java_dev_sandbox_EngineView_nativeRender(JNIEnv* /* env */, jobject /* this */) 
 extern "C" JNIEXPORT void JNICALL
 Java_dev_sandbox_EngineView_nativeSetDebug(
     JNIEnv* /* env */, jobject /* this */, jboolean enabled) {
-    g_r.debug = (enabled == JNI_TRUE);
+
+    const bool value = (enabled == JNI_TRUE);
+    if (value == g_r.debug) {
+        return; // без спама в логе на каждой рекомпозиции
+    }
+    g_r.debug = value;
     LOGI("debug mode: %s", g_r.debug ? "on" : "off");
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_dev_sandbox_EngineView_nativeInput(
     JNIEnv* /* env */, jobject /* this */, jfloat x, jfloat y, jbyte mat, jbyte action) {
+
     if (g_engine != nullptr) {
         engine_input(g_engine, x, y,
                      static_cast<unsigned char>(mat),
