@@ -9,13 +9,14 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import java.util.Locale
 
 /**
  * EngineView: SurfaceView с vsync-циклом через Choreographer.
  *
  * В движок передаётся размер СЕТКИ СИМУЛЯЦИИ (tier), а не пиксели экрана.
- * Касания мапятся в клетки по той же формуле letterbox, что и рендер
- * в EngineBridge.cpp (иначе кисть рисовала бы не под пальцем).
+ * Касания мапятся в клетки по той же letterbox-формуле, что и рендер.
+ * В режиме отладки рендер рисует границы клеток, а сюда собирается статистика.
  */
 class EngineView @JvmOverloads constructor(
     context: Context,
@@ -26,12 +27,25 @@ class EngineView @JvmOverloads constructor(
     private var engineHandle: Long = 0L
     private var isRunning: Boolean = false
     private var frameCount: Int = 0
+    private var lastStatsLine: String = ""
 
     init {
         holder.addCallback(this)
         isFocusable = true
         isFocusableInTouchMode = true
     }
+
+    /** Режим отладки: границы клеток в рендере + тайминги в logcat и в UI. */
+    var debugMode: Boolean = false
+        set(value) {
+            field = value
+            if (nativeLoadError == null) {
+                nativeSetDebug(value)
+            }
+        }
+
+    /** Последняя строка статистики — для DebugBar в Compose. */
+    fun lastStats(): String = lastStatsLine
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         if (nativeLoadError != null) {
@@ -81,7 +95,14 @@ class EngineView @JvmOverloads constructor(
         frameCount++
         if (frameCount % STATS_INTERVAL == 0) {
             val s = nativeStats()
-            Log.d(TAG, "sim=${s[0]}ms render=${s[1]}ms frame=${s[2]}ms tier=${s[3].toInt()}")
+            lastStatsLine = String.format(
+                Locale.US,
+                "sim %.2f ms  render %.2f ms  frame %.2f ms  tier %d",
+                s[0], s[1], s[2], s[3].toInt()
+            )
+            if (debugMode) {
+                Log.d(TAG, lastStatsLine)
+            }
         }
 
         Choreographer.getInstance().postFrameCallback(this)
@@ -132,6 +153,7 @@ class EngineView @JvmOverloads constructor(
     private external fun nativeCreate(surface: Surface, width: Int, height: Int): Long
     private external fun nativeStep()
     private external fun nativeRender()
+    private external fun nativeSetDebug(enabled: Boolean)
     private external fun nativeInput(x: Float, y: Float, mat: Byte, action: Byte)
     private external fun nativeStats(): FloatArray
     private external fun nativeVersion(): String
@@ -140,7 +162,7 @@ class EngineView @JvmOverloads constructor(
 
     companion object {
         private const val TAG = "EngineView"
-        private const val STATS_INTERVAL = 60
+        private const val STATS_INTERVAL = 30
 
         private const val ACTION_DOWN: Byte = 0
         private const val ACTION_MOVE: Byte = 1
@@ -150,18 +172,13 @@ class EngineView @JvmOverloads constructor(
         private const val GRID_W = 480
         private const val GRID_H = 270
 
-        /**
-         * Причина, если нативные библиотеки не загрузились: без неё был бы
-         * краш вместо понятного сообщения. Без @JvmField — у свойства
-         * есть собственный setter, а это сочетание запрещено.
-         */
+        /** Причина, если нативные библиотеки не загрузились. */
         var nativeLoadError: String? = null
             private set
 
         init {
             nativeLoadError = try {
-                // Cargo заменяет дефис на подчёркивание: пакет engine-core ->
-                // файл libengine_core.so -> loadLibrary("engine_core").
+                // Cargo заменяет дефис на подчёркивание: engine-core -> engine_core
                 System.loadLibrary("engine_core")
                 System.loadLibrary("native-lib")
                 null
