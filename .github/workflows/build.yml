@@ -86,22 +86,44 @@ jobs:
           cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
           ls -lh ../app/src/main/jniLibs/*/ || true
 
+      # Регрессия, которая стоила нескольких итераций: без SONAME линкер
+      # пишет в DT_NEEDED абсолютный путь сборки, и на устройстве
+      # dlopen падает с UnsatisfiedLinkError.
+      - name: Verify engine-core SONAME
+        working-directory: engine-core
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          READELF="$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-readelf | head -1)"
+          SO="$(ls ../app/src/main/jniLibs/arm64-v8a/libengine_core.so | head -1)"
+          echo '--- dynamic section ---'
+          "$READELF" -d "$SO" | grep -E 'SONAME|NEEDED' || true
+          "$READELF" -d "$SO" | grep -q 'SONAME.*libengine_core.so' \
+            || { echo "::error::в $SO нет SONAME libengine_core.so — на устройстве будет UnsatisfiedLinkError"; exit 1; }
+
       - name: Assemble debug APK
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
-      # Строгая валидация: если APK невалидный или неподписанный — валим job,
-      # а не отдаём «дичь» в релиз.
       - name: Validate debug APK
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: |
           set -euo pipefail
           APK="$(ls app/build/outputs/apk/debug/*.apk | head -1)"
           echo "APK: $APK ($(stat -c%s "$APK") bytes)"
+
           unzip -l "$APK" | grep -q 'classes.dex' || { echo "::error::в APK нет classes.dex"; exit 1; }
-          unzip -l "$APK" | grep -q 'lib/arm64-v8a/' || { echo "::error::в APK нет lib/arm64-v8a"; exit 1; }
-          unzip -l "$APK" | grep 'lib/arm64-v8a/' || true
+
+          echo '--- нативные библиотеки в APK ---'
+          unzip -l "$APK" | grep 'lib/' || true
+          for lib in libengine_core.so libnative-lib.so; do
+            unzip -l "$APK" | grep -q "lib/arm64-v8a/$lib" \
+              || { echo "::error::в APK нет lib/arm64-v8a/$lib"; exit 1; }
+          done
 
           BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | tail -1)"
           echo '--- badging ---'
@@ -111,11 +133,19 @@ jobs:
           "${BT}apksigner" verify --verbose "$APK" | head -10 \
             || { echo "::error::APK не подписан"; exit 1; }
 
+          READELF="$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-readelf | head -1)"
+          rm -rf /tmp/apkx && mkdir -p /tmp/apkx
+          unzip -o -q "$APK" 'lib/arm64-v8a/*' -d /tmp/apkx
+          echo '--- NEEDED у libnative-lib.so ---'
+          "$READELF" -d /tmp/apkx/lib/arm64-v8a/libnative-lib.so | grep NEEDED || true
+          if "$READELF" -d /tmp/apkx/lib/arm64-v8a/libnative-lib.so | grep NEEDED | grep -q '/'; then
+            echo "::error::DT_NEEDED содержит путь вместо имени — на устройстве будет UnsatisfiedLinkError"
+            exit 1
+          fi
+
           echo '--- sha256 ---'
           sha256sum "$APK"
 
-      # Имя ровно SandboxDeluxe.apk — чтобы затёрло старый v1-ассет,
-      # который до сих пор лежал в релизе и путал.
       - name: Stage debug APK
         run: |
           mkdir -p dist
@@ -143,7 +173,8 @@ jobs:
           set -euo pipefail
           APK="$(ls app/build/outputs/apk/release/*.apk | head -1)"
           unzip -l "$APK" | grep -q 'classes.dex'
-          unzip -l "$APK" | grep -q 'lib/arm64-v8a/'
+          unzip -l "$APK" | grep -q 'lib/arm64-v8a/libengine_core.so'
+          unzip -l "$APK" | grep -q 'lib/arm64-v8a/libnative-lib.so'
           echo "release APK OK: $APK ($(stat -c%s "$APK") bytes)"
           mkdir -p dist
           cp "$APK" dist/SandboxDeluxe-release-unsigned.apk
@@ -165,13 +196,13 @@ jobs:
           body: |
             Автосборка из `main` (коммит ${{ github.sha }}).
 
-            **Ставится только один файл:** `SandboxDeluxe.apk` (debug-подпись, пакет `dev.sandbox.debug`).
+            **Ставится только один файл:** `SandboxDeluxe.apk` (debug-подпись, пакет `dev.sandbox.debug`, версия 0.3.1).
 
-            `SandboxDeluxe-release-unsigned.apk` **не установится** — он без подписи, нужен свой keystore.
+            `SandboxDeluxe-release-unsigned.apk` **не установится** — он без подписи.
 
-            Установка: `adb install -r SandboxDeluxe.apk`, пакет `dev.sandbox.debug`.
+            Установка: `adb install -r SandboxDeluxe.apk`.
 
-            Важно: рендер пока заглушка (M2) — после запуска экран пустой, в logcat будет `engine-core 0.3.0 created`.
+            Важно: рендер пока заглушка (M2) — после запуска экран пустой, в logcat будет `engine-core 0.3.1 created: grid=480x270`.
           files: |
             dist/SandboxDeluxe.apk
             dist/SandboxDeluxe-release-unsigned.apk
