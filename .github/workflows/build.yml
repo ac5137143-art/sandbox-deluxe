@@ -87,8 +87,6 @@ jobs:
           cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
           ls -lh ../app/src/main/jniLibs/*/ || true
 
-      # Без SONAME в DT_NEEDED попадает абсолютный путь сборки —
-      # и на устройстве dlopen падает с UnsatisfiedLinkError.
       - name: Verify engine-core SONAME
         working-directory: engine-core
         env:
@@ -172,9 +170,9 @@ jobs:
           mkdir -p dist
           cp "$APK" dist/SandboxDeluxe-release-unsigned.apk
 
-      # Чистим прошлые сборки: в релизе остаётся только свежая,
-      # старые APK (включая v1) удаляются до загрузки новых.
-      - name: Purge old APKs from release 'latest'
+      # В релизе всегда ровно один файл — свежий и устанавливаемый.
+      # Всё старое (включая v1 SandboxDeluxe.apk) удаляется до загрузки нового.
+      - name: Purge old release assets
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -184,32 +182,31 @@ jobs:
             names="$(gh release view latest --json assets --jq '.assets[].name' 2>/dev/null || true)"
             for name in $names; do
               [ -n "$name" ] || continue
-              echo "удаляю старый ассет: $name"
+              echo "удаляю: $name"
               gh release delete-asset latest "$name" --yes || true
             done
           fi
-          echo '--- осталось в релизе ---'
-          gh release view latest --json assets --jq '.assets[].name' 2>/dev/null || true
 
-      - name: Publish to release 'latest'
+      - name: Publish fresh APK to release 'latest'
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
           name: Sandbox Deluxe - latest build
           body: |
-            Автосборка из `main` (коммит ${{ github.sha }}, версия 0.3.1).
+            Свежая сборка из `main` (коммит ${{ github.sha }}), версия **0.3.1**.
 
-            **Ставится только один файл:** `SandboxDeluxe.apk` (debug-подпись, пакет `dev.sandbox.debug`).
+            В релизе ровно один файл: **`SandboxDeluxe.apk`** — подписан debug-ключом, ставится сразу.
+            Пакет: `dev.sandbox.debug`.
 
-            `SandboxDeluxe-release-unsigned.apk` **не установится** — он без подписи.
+            ```
+            adb install -r SandboxDeluxe.apk
+            ```
 
-            Установка: `adb install -r SandboxDeluxe.apk`.
-
-            Важно: рендер пока заглушка (M2) — после запуска экран пустой, в logcat будет `engine-core 0.3.1 created: grid=480x270`.
+            Важно: рендер пока заглушка (M2) — экран пустой, в logcat будет
+            `engine-core 0.3.1 created: grid=480x270 surface=720x1600`.
           files: |
             dist/SandboxDeluxe.apk
-            dist/SandboxDeluxe-release-unsigned.apk
           fail_on_unmatched_files: false
 
       - name: Upload debug APK (artifact)
@@ -219,7 +216,9 @@ jobs:
           path: dist/SandboxDeluxe.apk
           if-no-files-found: error
 
-      - name: Upload release APK (artifact)
+      # Неподписанный release — только во вкладке Actions, не в релизе,
+      # чтобы его случайно не поставили.
+      - name: Upload release APK (artifact only)
         if: steps.release_check.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
@@ -227,8 +226,7 @@ jobs:
           path: dist/SandboxDeluxe-release-unsigned.apk
           if-no-files-found: warn
 
-      # И артефакты прошлых прогонов тоже чистим: остаются только артефакты
-      # текущего запуска (их мы исключаем по GITHUB_RUN_ID).
+      # Артефакты прошлых прогонов тоже чистим.
       - name: Prune artifacts from previous runs
         if: github.ref == 'refs/heads/main'
         env:
