@@ -24,19 +24,22 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # ВАЖНО: без этого каждый раннер создаёт НОВЫЙ debug.keystore, и новая
-      # сборка не ставится поверх старой (INSTALL_FAILED_UPDATE_INCOMPATIBLE).
-      # Фиксированный ключ кэша = одна и та же подпись между прогонами.
+      # Без этого каждый раннер создаёт НОВЫЙ debug.keystore, и новая сборка
+      # не ставится поверх старой (INSTALL_FAILED_UPDATE_INCOMPATIBLE).
       - name: Stable debug keystore
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
           key: android-debug-keystore-v1
 
+      # ВАЖНО: именно gradle/actions/setup-gradle (а не actions/setup-gradle)
       - name: Gradle 8.13
-        uses: actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
+
+      - name: Verify gradle
+        run: gradle --version
 
       - name: Android SDK components
         run: |
@@ -177,8 +180,6 @@ jobs:
           mkdir -p dist
           cp "$APK" dist/SandboxDeluxe-release-unsigned.apk
 
-      # Отпечаток подписи — в заметки релиза: по нему видно, менялся ли ключ
-      # (если менялся, новую сборку надо ставить после удаления старой).
       - name: Signing fingerprint and release notes
         run: |
           set -uo pipefail
@@ -203,10 +204,9 @@ jobs:
             echo 'Установка: `adb install -r SandboxDeluxe.apk`.'
             echo ''
             echo 'Если Android пишет «Приложение не установлено» — один раз удалите старую сборку:'
-            echo '`adb uninstall dev.sandbox.debug` (или удалить с рабочего стола), затем поставить заново.'
+            echo '`adb uninstall dev.sandbox.debug`, затем поставить заново.'
             echo ''
-            echo 'Режим отладки: переключатель «Отладка» внизу экрана — видны границы клеток,'
-            echo 'в logcat пишутся времена кадра.'
+            echo 'Режим отладки: переключатель «Отладка» внизу экрана.'
           } > dist/RELEASE_NOTES.md
           cat dist/RELEASE_NOTES.md
 
