@@ -58,13 +58,13 @@ android {
         kotlinCompilerExtensionVersion = "1.5.14"
     }
 
+    // Настройки упаковки jniLibs намеренно не трогаем: манифест объявляет
+    // android:extractNativeLibs="true", и менять это на ходу — лишний риск.
     packaging {
         resources.excludes += setOf(
             "/META-INF/{AL2.0,LGPL2.1}",
             "/META-INF/LICENSE*",
         )
-        // .so не перепаковываем без нужды
-        jniLibs.useLegacyPackaging = false
     }
 
     if (!skipNative) {
