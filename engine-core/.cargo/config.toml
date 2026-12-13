@@ -1,0 +1,12 @@
+# SONAME обязателен для cdylib, который линкуется в другой .so.
+#
+# Без него линкер (при сборке native-lib через CMake IMPORTED target) пишет
+# в DT_NEEDED не имя библиотеки, а полный путь, по которому она лежала при
+# сборке — например:
+#   /home/runner/work/.../app/src/main/cpp/../jniLibs/arm64-v8a/libengine_core.so
+# На устройстве загрузчик ищет файл по этому пути и падает с
+# UnsatisfiedLinkError. С SONAME в DT_NEEDED попадает libengine_core.so,
+# и он резолвится из lib/arm64/ самого APK.
+
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-soname,libengine_core.so"]
