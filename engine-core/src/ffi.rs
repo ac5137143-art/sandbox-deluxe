@@ -1,15 +1,30 @@
 //! C-API для JNI bridge (EngineBridge.cpp).
 //!
 //! Граница C-API не должна убивать процесс: при некорректных аргументах
-//! возвращаем nullptr, а не срабатываем assert'ом (panic = "abort").
+//! возвращаем nullptr / код ошибки, а не срабатываем assert'ом (panic = abort).
 
-use crate::world::{World, MAX_CELLS};
+use crate::world::{Mat, World, MAX_CELLS};
 use std::os::raw::{c_char, c_void};
 
-/// Opaque handle для мира (передаётся в Kotlin через jlong)
+/// Opaque handle для мира
 #[repr(C)]
 pub struct EngineHandle {
     world: *mut World,
+}
+
+#[inline]
+fn world_ref<'a>(handle: *mut EngineHandle) -> Option<&'a World> {
+    if handle.is_null() {
+        return None;
+    }
+    unsafe {
+        let h = &*handle;
+        if h.world.is_null() {
+            None
+        } else {
+            Some(&*h.world)
+        }
+    }
 }
 
 /// Версия движка как C-строка (статик, без аллокаций).
@@ -18,14 +33,13 @@ pub extern "C" fn engine_version() -> *const c_char {
     crate::ENGINE_VERSION_CSTR.as_ptr() as *const c_char
 }
 
-/// Максимально допустимое число клеток — чтобы Kotlin мог проверить заранее.
+/// Максимально допустимое число клеток.
 #[no_mangle]
 pub extern "C" fn engine_max_cells() -> usize {
     MAX_CELLS
 }
 
 /// Создаёт мир с сеткой width×height (это сетка СИМУЛЯЦИИ, не пиксели экрана).
-/// Возвращает nullptr, если размеры некорректны или превышают MAX_CELLS.
 #[no_mangle]
 pub extern "C" fn engine_create(width: usize, height: usize) -> *mut EngineHandle {
     if width == 0 || height == 0 {
@@ -43,7 +57,6 @@ pub extern "C" fn engine_create(width: usize, height: usize) -> *mut EngineHandl
     Box::into_raw(handle)
 }
 
-/// Уничтожает мир и освобождает память.
 #[no_mangle]
 pub extern "C" fn engine_destroy(handle: *mut EngineHandle) {
     if !handle.is_null() {
@@ -56,34 +69,26 @@ pub extern "C" fn engine_destroy(handle: *mut EngineHandle) {
     }
 }
 
-/// Выполняет один фикс-тик симуляции.
 #[no_mangle]
 pub extern "C" fn engine_step(handle: *mut EngineHandle) {
-    if !handle.is_null() {
-        unsafe {
-            let h = &*handle;
-            if !h.world.is_null() {
-                (*h.world).step();
-            }
+    if handle.is_null() {
+        return;
+    }
+    unsafe {
+        let h = &*handle;
+        if !h.world.is_null() {
+            (*h.world).step();
         }
     }
 }
 
-/// Запускает рендер кадра (вызывается из render-thread).
 #[no_mangle]
 pub extern "C" fn engine_render(handle: *mut EngineHandle, surface: *mut c_void) {
-    if !handle.is_null() && !surface.is_null() {
-        unsafe {
-            let h = &*handle;
-            if !h.world.is_null() {
-                crate::render::gles::render_frame(&*h.world, surface);
-            }
-        }
-    }
+    // Рендер живёт в EngineBridge.cpp (EGL/GLES3). Здесь только заглушка,
+    // чтобы символ остался для совместимости с мостом.
+    let _ = (handle, surface);
 }
 
-/// Push команды ввода в очередь конкретного мира.
-/// action: 0=down, 1=move, 2=up
 #[no_mangle]
 pub extern "C" fn engine_input(
     handle: *mut EngineHandle,
@@ -92,17 +97,11 @@ pub extern "C" fn engine_input(
     mat: u8,
     action: u8,
 ) {
-    if !handle.is_null() {
-        unsafe {
-            let h = &*handle;
-            if !h.world.is_null() {
-                (*h.world).push_input(x, y, mat, action);
-            }
-        }
+    if let Some(w) = world_ref(handle) {
+        let _ = w.push_input(x, y, mat, action);
     }
 }
 
-/// Получает статистику кадров (для лога раз в 60 кадров).
 #[no_mangle]
 pub extern "C" fn engine_stats(
     handle: *mut EngineHandle,
@@ -111,27 +110,138 @@ pub extern "C" fn engine_stats(
     out_frame_ms: *mut f32,
     out_tier: *mut u8,
 ) -> i32 {
+    let w = match world_ref(handle) {
+        Some(w) => w,
+        None => return -1,
+    };
+    unsafe {
+        if !out_sim_ms.is_null() {
+            *out_sim_ms = w.stats.sim_ms;
+        }
+        if !out_render_ms.is_null() {
+            *out_render_ms = w.stats.render_ms;
+        }
+        if !out_frame_ms.is_null() {
+            *out_frame_ms = w.stats.frame_ms;
+        }
+        if !out_tier.is_null() {
+            *out_tier = w.stats.tier;
+        }
+    }
+    0
+}
+
+/// Указатель на массив materialId (R8) размером w*h — для загрузки в текстуру.
+#[no_mangle]
+pub extern "C" fn engine_grid_ptr(handle: *mut EngineHandle) -> *const u8 {
+    match world_ref(handle) {
+        Some(w) => w.mat.as_ptr(),
+        None => std::ptr::null(),
+    }
+}
+
+/// Размеры сетки; возвращает 0 при успехе, -1 при ошибке.
+#[no_mangle]
+pub extern "C" fn engine_grid_dims(
+    handle: *mut EngineHandle,
+    out_w: *mut u32,
+    out_h: *mut u32,
+) -> i32 {
+    let w = match world_ref(handle) {
+        Some(w) => w,
+        None => return -1,
+    };
+    unsafe {
+        if !out_w.is_null() {
+            *out_w = w.width as u32;
+        }
+        if !out_h.is_null() {
+            *out_h = w.height as u32;
+        }
+    }
+    0
+}
+
+/// Сцена-затравка: чтобы после запуска было что-то видно, а не пустота.
+/// Ставится один раз при создании мира.
+#[no_mangle]
+pub extern "C" fn engine_seed_demo(handle: *mut EngineHandle) {
     if handle.is_null() {
-        return -1;
+        return;
     }
     unsafe {
         let h = &*handle;
         if h.world.is_null() {
-            return -1;
+            return;
         }
-        let world = &*h.world;
-        if !out_sim_ms.is_null() {
-            *out_sim_ms = world.stats.sim_ms;
+        let w = &mut *h.world;
+        let gw = w.width;
+        let gh = w.height;
+        if gw < 16 || gh < 16 {
+            return;
         }
-        if !out_render_ms.is_null() {
-            *out_render_ms = world.stats.render_ms;
+
+        // Пол из стены (последние 2 ряда)
+        for y in gh.saturating_sub(2)..gh {
+            for x in 0..gw {
+                w.set_cell(x, y, Mat::Wall);
+            }
         }
-        if !out_frame_ms.is_null() {
-            *out_frame_ms = world.stats.frame_ms;
+
+        // Песчаный холм слева
+        let sand_cx = gw / 4;
+        let sand_base = gh - 3;
+        for dy in 0..(gh / 8) {
+            let y = sand_base.saturating_sub(dy);
+            let half = (gh / 12).saturating_sub(dy / 2).max(1);
+            for dx in 0..half {
+                let x1 = sand_cx.saturating_add(dx);
+                let x2 = sand_cx.saturating_sub(dx);
+                if x1 < gw {
+                    w.set_cell(x1, y, Mat::Sand);
+                }
+                if x2 < gw {
+                    w.set_cell(x2, y, Mat::Sand);
+                }
+            }
         }
-        if !out_tier.is_null() {
-            *out_tier = world.stats.tier;
+
+        // Вода справа
+        let water_x0 = gw / 2 + gw / 8;
+        let water_x1 = (gw - 4).min(water_x0 + gw / 5);
+        for y in (gh - 3 - gh / 10)..(gh - 2) {
+            for x in water_x0..water_x1 {
+                w.set_cell(x, y, Mat::Water);
+            }
+        }
+
+        // Лава — небольшой карман внизу справа
+        for y in (gh - 4)..(gh - 2) {
+            for x in (gw - gw / 6)..(gw - 3) {
+                w.set_cell(x, y, Mat::Lava);
+            }
+        }
+
+        // Левая стена и пара платформ из камня
+        for y in 0..gh {
+            w.set_cell(0, y, Mat::Wall);
+            w.set_cell(gw - 1, y, Mat::Wall);
+        }
+        let plat_y = gh / 2;
+        for x in (gw / 8)..(gw / 3) {
+            w.set_cell(x, plat_y, Mat::Stone);
+        }
+
+        // Лёд и масло сверху — визуальные акценты
+        for y in 3..(3 + gh / 16) {
+            for x in (gw / 2)..(gw / 2 + gw / 10) {
+                w.set_cell(x, y, Mat::Ice);
+            }
+        }
+        for y in 3..(3 + gh / 20) {
+            for x in (gw / 2 + gw / 8)..(gw / 2 + gw / 6) {
+                w.set_cell(x, y, Mat::Oil);
+            }
         }
     }
-    0
 }
