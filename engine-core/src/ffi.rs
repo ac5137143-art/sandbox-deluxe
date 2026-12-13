@@ -27,19 +27,32 @@ fn world_ref<'a>(handle: *mut EngineHandle) -> Option<&'a World> {
     }
 }
 
-/// Версия движка как C-строка (статик, без аллокаций).
+#[inline]
+fn world_mut<'a>(handle: *mut EngineHandle) -> Option<&'a mut World> {
+    if handle.is_null() {
+        return None;
+    }
+    unsafe {
+        let h = &mut *handle;
+        if h.world.is_null() {
+            None
+        } else {
+            Some(&mut *h.world)
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn engine_version() -> *const c_char {
     crate::ENGINE_VERSION_CSTR.as_ptr() as *const c_char
 }
 
-/// Максимально допустимое число клеток.
 #[no_mangle]
 pub extern "C" fn engine_max_cells() -> usize {
     MAX_CELLS
 }
 
-/// Создаёт мир с сеткой width×height (это сетка СИМУЛЯЦИИ, не пиксели экрана).
+/// Создаёт мир с сеткой width×height (сетка СИМУЛЯЦИИ, не пиксели экрана).
 #[no_mangle]
 pub extern "C" fn engine_create(width: usize, height: usize) -> *mut EngineHandle {
     if width == 0 || height == 0 {
@@ -71,21 +84,14 @@ pub extern "C" fn engine_destroy(handle: *mut EngineHandle) {
 
 #[no_mangle]
 pub extern "C" fn engine_step(handle: *mut EngineHandle) {
-    if handle.is_null() {
-        return;
-    }
-    unsafe {
-        let h = &*handle;
-        if !h.world.is_null() {
-            (*h.world).step();
-        }
+    if let Some(w) = world_mut(handle) {
+        w.step();
     }
 }
 
+/// Рендер живёт в EngineBridge.cpp (EGL/GLES3); символ оставлен для совместимости.
 #[no_mangle]
 pub extern "C" fn engine_render(handle: *mut EngineHandle, surface: *mut c_void) {
-    // Рендер живёт в EngineBridge.cpp (EGL/GLES3). Здесь только заглушка,
-    // чтобы символ остался для совместимости с мостом.
     let _ = (handle, surface);
 }
 
@@ -131,6 +137,28 @@ pub extern "C" fn engine_stats(
     0
 }
 
+/// C++ сообщает своё время кадра — иначе панель отладки показывает нули.
+#[no_mangle]
+pub extern "C" fn engine_report_render_ms(
+    handle: *mut EngineHandle,
+    render_ms: f32,
+    frame_ms: f32,
+) {
+    if let Some(w) = world_mut(handle) {
+        w.stats.render_ms = render_ms;
+        w.stats.frame_ms = frame_ms;
+    }
+}
+
+/// Сколько непустых клеток в мире — диагностика «сцена пуста или нет».
+#[no_mangle]
+pub extern "C" fn engine_active_cells(handle: *mut EngineHandle) -> u32 {
+    match world_ref(handle) {
+        Some(w) => w.mat.iter().filter(|&&m| m != 0).count() as u32,
+        None => 0,
+    }
+}
+
 /// Указатель на массив materialId (R8) размером w*h — для загрузки в текстуру.
 #[no_mangle]
 pub extern "C" fn engine_grid_ptr(handle: *mut EngineHandle) -> *const u8 {
@@ -140,7 +168,6 @@ pub extern "C" fn engine_grid_ptr(handle: *mut EngineHandle) -> *const u8 {
     }
 }
 
-/// Размеры сетки; возвращает 0 при успехе, -1 при ошибке.
 #[no_mangle]
 pub extern "C" fn engine_grid_dims(
     handle: *mut EngineHandle,
@@ -162,86 +189,82 @@ pub extern "C" fn engine_grid_dims(
     0
 }
 
-/// Сцена-затравка: чтобы после запуска было что-то видно, а не пустота.
-/// Ставится один раз при создании мира.
+/// Сцена-затравка: чтобы после запуска было что видно.
 #[no_mangle]
 pub extern "C" fn engine_seed_demo(handle: *mut EngineHandle) {
-    if handle.is_null() {
+    let w = match world_mut(handle) {
+        Some(w) => w,
+        None => return,
+    };
+
+    let gw = w.width;
+    let gh = w.height;
+    if gw < 16 || gh < 16 {
         return;
     }
-    unsafe {
-        let h = &*handle;
-        if h.world.is_null() {
-            return;
-        }
-        let w = &mut *h.world;
-        let gw = w.width;
-        let gh = w.height;
-        if gw < 16 || gh < 16 {
-            return;
-        }
 
-        // Пол из стены (последние 2 ряда)
-        for y in gh.saturating_sub(2)..gh {
-            for x in 0..gw {
-                w.set_cell(x, y, Mat::Wall);
+    // Пол из стены (последние 2 ряда)
+    for y in gh.saturating_sub(2)..gh {
+        for x in 0..gw {
+            w.set_cell(x, y, Mat::Wall);
+        }
+    }
+
+    // Боковые стены
+    for y in 0..gh {
+        w.set_cell(0, y, Mat::Wall);
+        w.set_cell(gw - 1, y, Mat::Wall);
+    }
+
+    // Песчаный холм слева
+    let sand_cx = gw / 4;
+    let sand_base = gh - 3;
+    for dy in 0..(gh / 8) {
+        let y = sand_base.saturating_sub(dy);
+        let half = (gh / 12).saturating_sub(dy / 2).max(1);
+        for dx in 0..half {
+            let x1 = sand_cx.saturating_add(dx);
+            let x2 = sand_cx.saturating_sub(dx);
+            if x1 < gw {
+                w.set_cell(x1, y, Mat::Sand);
+            }
+            if x2 < gw {
+                w.set_cell(x2, y, Mat::Sand);
             }
         }
+    }
 
-        // Песчаный холм слева
-        let sand_cx = gw / 4;
-        let sand_base = gh - 3;
-        for dy in 0..(gh / 8) {
-            let y = sand_base.saturating_sub(dy);
-            let half = (gh / 12).saturating_sub(dy / 2).max(1);
-            for dx in 0..half {
-                let x1 = sand_cx.saturating_add(dx);
-                let x2 = sand_cx.saturating_sub(dx);
-                if x1 < gw {
-                    w.set_cell(x1, y, Mat::Sand);
-                }
-                if x2 < gw {
-                    w.set_cell(x2, y, Mat::Sand);
-                }
-            }
+    // Вода справа
+    let water_x0 = gw / 2 + gw / 8;
+    let water_x1 = (gw - 4).min(water_x0 + gw / 5);
+    for y in (gh.saturating_sub(3 + gh / 10))..(gh.saturating_sub(2)) {
+        for x in water_x0..water_x1 {
+            w.set_cell(x, y, Mat::Water);
         }
+    }
 
-        // Вода справа
-        let water_x0 = gw / 2 + gw / 8;
-        let water_x1 = (gw - 4).min(water_x0 + gw / 5);
-        for y in (gh - 3 - gh / 10)..(gh - 2) {
-            for x in water_x0..water_x1 {
-                w.set_cell(x, y, Mat::Water);
-            }
+    // Лава — карман внизу справа
+    for y in (gh.saturating_sub(4))..(gh.saturating_sub(2)) {
+        for x in (gw.saturating_sub(gw / 6))..(gw.saturating_sub(3)) {
+            w.set_cell(x, y, Mat::Lava);
         }
+    }
 
-        // Лава — небольшой карман внизу справа
-        for y in (gh - 4)..(gh - 2) {
-            for x in (gw - gw / 6)..(gw - 3) {
-                w.set_cell(x, y, Mat::Lava);
-            }
-        }
+    // Каменная платформа посередине
+    let plat_y = gh / 2;
+    for x in (gw / 8)..(gw / 3) {
+        w.set_cell(x, plat_y, Mat::Stone);
+    }
 
-        // Левая стена и пара платформ из камня
-        for y in 0..gh {
-            w.set_cell(0, y, Mat::Wall);
-            w.set_cell(gw - 1, y, Mat::Wall);
+    // Лёд и масло сверху
+    for y in 3..(3 + gh / 16) {
+        for x in (gw / 2)..(gw / 2 + gw / 10) {
+            w.set_cell(x, y, Mat::Ice);
         }
-        let plat_y = gh / 2;
-        for x in (gw / 8)..(gw / 3) {
-            w.set_cell(x, plat_y, Mat::Stone);
-        }
-
-        // Лёд и масло сверху — визуальные акценты
-        for y in 3..(3 + gh / 16) {
-            for x in (gw / 2)..(gw / 2 + gw / 10) {
-                w.set_cell(x, y, Mat::Ice);
-            }
-        }
-        for y in 3..(3 + gh / 20) {
-            for x in (gw / 2 + gw / 8)..(gw / 2 + gw / 6) {
-                w.set_cell(x, y, Mat::Oil);
-            }
+    }
+    for y in 3..(3 + gh / 20) {
+        for x in (gw / 2 + gw / 8)..(gw / 2 + gw / 6) {
+            w.set_cell(x, y, Mat::Oil);
         }
     }
 }
