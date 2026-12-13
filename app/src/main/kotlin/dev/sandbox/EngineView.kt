@@ -1,6 +1,7 @@
 package dev.sandbox
 
 import android.content.Context
+import android.os.Build
 import android.util.AttributeSet
 import android.util.Log
 import android.view.Choreographer
@@ -13,8 +14,7 @@ import android.view.SurfaceView
  * EngineView: SurfaceView с vsync-циклом через Choreographer.
  *
  * ВАЖНО: в движок передаётся размер СЕТКИ СИМУЛЯЦИИ (tier), а не размер
- * экрана в пикселях. 720×1600 = 1.15M клеток — это выше MAX_CELLS и
- * бессмысленно для симуляции.
+ * экрана в пикселях: 720×1600 = 1.15M клеток — это выше MAX_CELLS.
  */
 class EngineView @JvmOverloads constructor(
     context: Context,
@@ -33,6 +33,11 @@ class EngineView @JvmOverloads constructor(
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        if (nativeLoadError != null) {
+            Log.e(TAG, "нативные библиотеки не загрузились: $nativeLoadError")
+            return
+        }
+
         engineHandle = nativeCreate(holder.surface, GRID_W, GRID_H)
 
         if (engineHandle == 0L) {
@@ -47,7 +52,7 @@ class EngineView @JvmOverloads constructor(
         Log.i(
             TAG,
             "engine-core ${nativeVersion()} created: grid=${GRID_W}x${GRID_H} " +
-                "surface=${width}x${height}"
+                "surface=${width}x${height} abis=${Build.SUPPORTED_ABIS.joinToString()}"
         )
         isRunning = true
         Choreographer.getInstance().postFrameCallback(this)
@@ -60,7 +65,9 @@ class EngineView @JvmOverloads constructor(
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         isRunning = false
         Choreographer.getInstance().removeFrameCallback(this)
-        nativeDestroy()
+        if (nativeLoadError == null) {
+            nativeDestroy()
+        }
         engineHandle = 0L
     }
 
@@ -80,7 +87,7 @@ class EngineView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (engineHandle == 0L) return true
+        if (engineHandle == 0L || nativeLoadError != null) return true
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
@@ -117,11 +124,26 @@ class EngineView @JvmOverloads constructor(
         private const val GRID_W = 480
         private const val GRID_H = 270
 
+        /**
+         * Если нативные библиотеки не загрузились — не убиваем процесс,
+         * а запоминаем причину и пишем её в logcat.
+         */
+        @JvmField
+        var nativeLoadError: String? = null
+            private set
+
         init {
-            // Cargo заменяет дефис на подчёркивание: пакет engine-core ->
-            // файл libengine_core.so -> loadLibrary("engine_core").
-            System.loadLibrary("engine_core")
-            System.loadLibrary("native-lib")
+            nativeLoadError = try {
+                // Cargo заменяет дефис на подчёркивание: пакет engine-core ->
+                // файл libengine_core.so -> loadLibrary("engine_core").
+                System.loadLibrary("engine_core")
+                System.loadLibrary("native-lib")
+                null
+            } catch (t: Throwable) {
+                val abis = Build.SUPPORTED_ABIS.joinToString()
+                Log.e(TAG, "loadLibrary упал: ${t.message}; abis=$abis", t)
+                t.message ?: t.toString()
+            }
         }
     }
 }
