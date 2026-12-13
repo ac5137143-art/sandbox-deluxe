@@ -52,6 +52,26 @@ pub extern "C" fn engine_max_cells() -> usize {
     MAX_CELLS
 }
 
+/// Подбор размеров сетки под пропорции области просмотра.
+/// `aspect` = ширина / высота. Возвращает 0 при успехе, -1 при ошибке.
+#[no_mangle]
+pub extern "C" fn engine_suggest_grid(
+    aspect: f32,
+    target_cells: usize,
+    out_w: *mut u32,
+    out_h: *mut u32,
+) -> i32 {
+    if out_w.is_null() || out_h.is_null() {
+        return -1;
+    }
+    let (w, h) = crate::grid::suggest_grid(aspect, target_cells);
+    unsafe {
+        *out_w = w as u32;
+        *out_h = h as u32;
+    }
+    0
+}
+
 /// Создаёт мир с сеткой width×height (сетка СИМУЛЯЦИИ, не пиксели экрана).
 #[no_mangle]
 pub extern "C" fn engine_create(width: usize, height: usize) -> *mut EngineHandle {
@@ -190,6 +210,7 @@ pub extern "C" fn engine_grid_dims(
 }
 
 /// Сцена-затравка: чтобы после запуска было что видно.
+/// Пропорции считаются от размеров сетки, поэтому работает при любой форме.
 #[no_mangle]
 pub extern "C" fn engine_seed_demo(handle: *mut EngineHandle) {
     let w = match world_mut(handle) {
@@ -219,9 +240,9 @@ pub extern "C" fn engine_seed_demo(handle: *mut EngineHandle) {
     // Песчаный холм слева
     let sand_cx = gw / 4;
     let sand_base = gh - 3;
-    for dy in 0..(gh / 8) {
+    for dy in 0..(gh / 5) {
         let y = sand_base.saturating_sub(dy);
-        let half = (gh / 12).saturating_sub(dy / 2).max(1);
+        let half = (gh / 10).saturating_sub(dy / 2).max(1);
         for dx in 0..half {
             let x1 = sand_cx.saturating_add(dx);
             let x2 = sand_cx.saturating_sub(dx);
@@ -234,36 +255,46 @@ pub extern "C" fn engine_seed_demo(handle: *mut EngineHandle) {
         }
     }
 
-    // Вода справа
-    let water_x0 = gw / 2 + gw / 8;
-    let water_x1 = (gw - 4).min(water_x0 + gw / 5);
-    for y in (gh.saturating_sub(3 + gh / 10))..(gh.saturating_sub(2)) {
+    // Вода справа — заполняет «нишу» до середины высоты
+    let water_x0 = gw / 2 + gw / 10;
+    let water_x1 = (gw - 4).min(water_x0 + gw / 4);
+    for y in (gh - 3).saturating_sub(gh / 5)..(gh - 2) {
         for x in water_x0..water_x1 {
             w.set_cell(x, y, Mat::Water);
         }
     }
 
     // Лава — карман внизу справа
-    for y in (gh.saturating_sub(4))..(gh.saturating_sub(2)) {
-        for x in (gw.saturating_sub(gw / 6))..(gw.saturating_sub(3)) {
+    for y in (gh - 4)..(gh - 2) {
+        for x in (gw - gw / 5)..(gw - 3) {
             w.set_cell(x, y, Mat::Lava);
         }
     }
 
-    // Каменная платформа посередине
-    let plat_y = gh / 2;
-    for x in (gw / 8)..(gw / 3) {
-        w.set_cell(x, plat_y, Mat::Stone);
+    // Каменные платформы по центру (ступени)
+    let step = gh / 6;
+    for i in 0..3 {
+        let y = gh / 2 + i * (step / 2);
+        if y >= gh - 4 {
+            break;
+        }
+        let x0 = gw / 6 + i * (gw / 8);
+        let x1 = (x0 + gw / 4).min(gw - 2);
+        for x in x0..x1 {
+            w.set_cell(x, y, Mat::Stone);
+        }
     }
 
-    // Лёд и масло сверху
-    for y in 3..(3 + gh / 16) {
-        for x in (gw / 2)..(gw / 2 + gw / 10) {
+    // Лёд сверху слева, масло сверху справа
+    for y in 2..(2 + gh / 12) {
+        let x1 = (gw / 2).min(gw - 2);
+        for x in (gw / 8)..x1 {
             w.set_cell(x, y, Mat::Ice);
         }
     }
-    for y in 3..(3 + gh / 20) {
-        for x in (gw / 2 + gw / 8)..(gw / 2 + gw / 6) {
+    for y in 2..(2 + gh / 16) {
+        let x0 = gw / 2 + gw / 8;
+        for x in x0..(gw - 3).min(x0 + gw / 6) {
             w.set_cell(x, y, Mat::Oil);
         }
     }
