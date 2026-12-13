@@ -1,10 +1,9 @@
-// EngineBridge.cpp — JNI glue + EGL/GLES3 рендер (M2a).
+// EngineBridge.cpp — JNI glue + EGL/GLES3 рендер.
 //
-// Симуляция живёт в Rust (engine-core), рендер — здесь: у C++ есть EGL/GLES
-// из NDK, а писать EGL-обвязку в Rust без крейтов — сотни строк unsafe FFI.
-//
-// M2a: один fullscreen-треугольник, текстура GL_R8UI (materialId), палитра.
-// M2b: detail-атлас, свет 1/4 res, bloom, ACES (шейдеры engine-core/shaders).
+// M2a: полный экранный треугольник, текстура GL_R8UI (materialId), палитра,
+// нормали из градиента плотности, блики для жидкостей, эмиссия лавы/огня,
+// зерно поверхности и режим отладки (сетка + времена кадра).
+// M2b: detail-атлас, карта света 1/4 res, bloom, ACES (engine-core/shaders).
 
 #include <jni.h>
 #include <android/native_window.h>
@@ -13,6 +12,7 @@
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 
+#include <chrono>
 #include <cstdint>
 
 #define LOG_TAG "engine-bridge"
@@ -57,6 +57,8 @@ out vec4 fragColor;
 
 uniform usampler2D uId;
 uniform vec2 uGrid;
+uniform float uTime;
+uniform float uDebug;
 
 vec3 palette(uint m) {
     if (m == 1u)  return vec3(0.83, 0.68, 0.28); // sand
@@ -72,21 +74,83 @@ vec3 palette(uint m) {
     if (m == 11u) return vec3(0.72, 0.89, 0.96); // ice
     if (m == 12u) return vec3(0.36, 0.29, 0.21); // oil
     if (m == 13u) return vec3(0.26, 0.27, 0.30); // wall
-    return vec3(0.07, 0.09, 0.11);               // empty
+    return vec3(0.07, 0.09, 0.11);
 }
 
+// Плотности — те же, что в engine-core/src/sim/motion.rs
+float density(uint m) {
+    if (m == 1u)  return 1.6;
+    if (m == 2u)  return 1.0;
+    if (m == 3u)  return 2.7;
+    if (m == 4u)  return 0.1;
+    if (m == 5u)  return 0.3;
+    if (m == 6u)  return 0.2;
+    if (m == 7u)  return 1.1;
+    if (m == 8u)  return 7.8;
+    if (m == 9u)  return 2.5;
+    if (m == 10u) return 0.7;
+    if (m == 11u) return 0.9;
+    if (m == 12u) return 0.8;
+    if (m == 13u) return 100.0;
+    return 0.0;
+}
+
+bool isLiquid(uint m) { return m == 2u || m == 3u || m == 7u || m == 12u; }
+bool isEmissive(uint m) { return m == 3u || m == 4u; }
+
 void main() {
-    ivec2 texel = ivec2(vUV * uGrid);
-    texel = clamp(texel, ivec2(0), ivec2(uGrid) - 1);
+    ivec2 texel = clamp(ivec2(vUV * uGrid), ivec2(0), ivec2(uGrid) - 1);
     uint m = texelFetch(uId, texel, 0).r;
 
     vec3 col = palette(m);
 
-    // подсветка верхней кромки материала — без света и нормалей (M2b)
+    // нормаль из градиента плотности — поверхность перестаёт быть плоской
+    float dC = density(m);
+    float dR = dC;
+    float dD = dC;
+    if (texel.x + 1 < int(uGrid.x)) {
+        dR = density(texelFetch(uId, texel + ivec2(1, 0), 0).r);
+    }
+    if (texel.y + 1 < int(uGrid.y)) {
+        dD = density(texelFetch(uId, texel + ivec2(0, 1), 0).r);
+    }
+
+    vec2 grad = vec2(dR - dC, dD - dC);
+    vec3 n = normalize(vec3(-grad * 2.5, 1.0));
+    vec3 lightDir = normalize(vec3(-0.45, -0.60, 0.66));
+    float ndl = max(dot(n, lightDir), 0.0);
+    col *= 0.55 + 0.55 * ndl;
+
+    // жидкости: узкий блик + светлая кромка
+    float liquid = isLiquid(m) ? 1.0 : 0.0;
+    col += liquid * 0.35 * pow(ndl, 6.0);
+    col += liquid * 0.18 * (1.0 - clamp(n.z, 0.0, 1.0));
+
+    // лава и огонь светятся и слегка пульсируют
+    if (isEmissive(m)) {
+        float pulse = 0.85 + 0.15 * sin(uTime * 3.0 + float(texel.x) * 0.35 + float(texel.y) * 0.2);
+        col *= pulse * 1.35;
+        col += vec3(0.35, 0.12, 0.0) * pulse;
+    }
+
+    // мелкое зерно вместо плотной заливки
+    float grain = fract(sin(float(texel.x) * 12.9898 + float(texel.y) * 78.233) * 43758.5453);
+    col *= 0.94 + 0.12 * grain;
+
+    // подсветка верхней кромки материала
     ivec2 below = texel + ivec2(0, 1);
     if (below.y < int(uGrid.y)) {
         uint mb = texelFetch(uId, below, 0).r;
-        if (mb != m) col += vec3(0.10);
+        if (mb != m) col += vec3(0.09);
+    }
+
+    if (uDebug > 0.5) {
+        vec2 f = fract(vUV * uGrid);
+        float line = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
+        if (line < 0.04) {
+            col = mix(col, vec3(0.10, 1.00, 0.20), 0.50);
+        }
+        col = mix(col, vec3(0.20, 0.90, 0.40), 0.08);
     }
 
     fragColor = vec4(col, 1.0);
@@ -105,10 +169,17 @@ struct Renderer {
 
     GLint uIdLoc = -1;
     GLint uGridLoc = -1;
+    GLint uTimeLoc = -1;
+    GLint uDebugLoc = -1;
 
     int gridW = 0;
     int gridH = 0;
     bool ready = false;
+
+    bool debug = false;
+    float time = 0.0f;
+    int frameCount = 0;
+    double frameAccumMs = 0.0;
 };
 
 static Renderer g_r;
@@ -223,6 +294,8 @@ static bool initEgl(ANativeWindow* window, int gridW, int gridH) {
     }
     g_r.uIdLoc = glGetUniformLocation(g_r.program, "uId");
     g_r.uGridLoc = glGetUniformLocation(g_r.program, "uGrid");
+    g_r.uTimeLoc = glGetUniformLocation(g_r.program, "uTime");
+    g_r.uDebugLoc = glGetUniformLocation(g_r.program, "uDebug");
 
     glGenTextures(1, &g_r.texture);
     glBindTexture(GL_TEXTURE_2D, g_r.texture);
@@ -256,13 +329,15 @@ static void drawFrame(ANativeWindow* window) {
         return;
     }
 
+    const auto started = std::chrono::steady_clock::now();
+
     int surfW = ANativeWindow_getWidth(window);
     int surfH = ANativeWindow_getHeight(window);
     if (surfW <= 0 || surfH <= 0) {
         return;
     }
 
-    // Вписываем сетку по ширине, сохраняя пропорции (та же формула в EngineView)
+    // Та же letterbox-формула, что в EngineView.kt (иначе кисть мимо пальца)
     int rectW = surfW;
     int rectH = static_cast<int>(static_cast<long long>(surfW) * g_r.gridH / g_r.gridW);
     if (rectH > surfH) {
@@ -290,6 +365,8 @@ static void drawFrame(ANativeWindow* window) {
                         GL_RED_INTEGER, GL_UNSIGNED_BYTE, cells);
     }
 
+    g_r.time += 1.0f / 60.0f;
+
     glViewport(rectX, rectY, rectW, rectH);
     glUseProgram(g_r.program);
     glActiveTexture(GL_TEXTURE0);
@@ -302,10 +379,30 @@ static void drawFrame(ANativeWindow* window) {
                     static_cast<GLfloat>(g_r.gridW),
                     static_cast<GLfloat>(g_r.gridH));
     }
+    if (g_r.uTimeLoc >= 0) {
+        glUniform1f(g_r.uTimeLoc, g_r.time);
+    }
+    if (g_r.uDebugLoc >= 0) {
+        glUniform1f(g_r.uDebugLoc, g_r.debug ? 1.0f : 0.0f);
+    }
     glBindVertexArray(g_r.vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
     eglSwapBuffers(g_r.display, g_r.surface);
+
+    if (g_r.debug) {
+        const auto done = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(done - started).count();
+        g_r.frameAccumMs += ms;
+        g_r.frameCount++;
+        if (g_r.frameCount % 60 == 0) {
+            LOGI("[debug] frame avg %.2f ms over %d frames (grid=%dx%d, surface=%dx%d)",
+                 g_r.frameAccumMs / g_r.frameCount, g_r.frameCount,
+                 g_r.gridW, g_r.gridH, surfW, surfH);
+            g_r.frameCount = 0;
+            g_r.frameAccumMs = 0.0;
+        }
+    }
 }
 
 static void shutdownEgl() {
@@ -388,6 +485,14 @@ Java_dev_sandbox_EngineView_nativeStep(JNIEnv* /* env */, jobject /* this */) {
 extern "C" JNIEXPORT void JNICALL
 Java_dev_sandbox_EngineView_nativeRender(JNIEnv* /* env */, jobject /* this */) {
     drawFrame(g_window);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_sandbox_EngineView_nativeSetDebug(
+    JNIEnv* /* env */, jobject /* this */, jboolean enabled) {
+
+    g_r.debug = (enabled == JNI_TRUE);
+    LOGI("debug mode: %s", g_r.debug ? "on" : "off");
 }
 
 extern "C" JNIEXPORT void JNICALL
